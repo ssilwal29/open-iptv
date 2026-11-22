@@ -252,7 +252,7 @@ private enum SettingsSection: CaseIterable, Hashable {
         case .account: return "Account"
         case .accounts: return "Switch Account"
         case .content: return "Content"
-        case .guide: return "Guide (AI)"
+        case .guide: return "AI Clean-up"
         }
     }
 
@@ -815,9 +815,10 @@ private struct AccountRow: View {
     }
 }
 
-// MARK: - Guide (AI) panel
+// MARK: - AI Clean-up panel
 
-/// Settings for AI clean-up of the TV guide via OpenRouter, with live progress.
+/// Settings for AI clean-up (TV guide and channel names) via OpenRouter, with
+/// live progress.
 private struct GuideAIPanel: View {
     let onSetKey: () -> Void
     let onChangeModel: () -> Void
@@ -835,7 +836,7 @@ private struct GuideAIPanel: View {
 
     var body: some View {
         SettingsPanel(
-            title: "Guide (AI)",
+            title: "AI Clean-up",
             subtitle: formatter.isActive ? "On · \(formatter.model)" : "Off"
         ) {
             VStack(alignment: .leading, spacing: 24) {
@@ -844,7 +845,7 @@ private struct GuideAIPanel: View {
                     set: { formatter.setEnabled($0) }
                 )) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Tidy up the TV guide with AI")
+                        Text("Tidy up Live TV with AI")
                             .font(.body)
                             .foregroundStyle(Color.textPrimary)
                         Text("Fixes messy programme titles, pulls out episode numbers and genres, and shortens long descriptions.")
@@ -854,6 +855,22 @@ private struct GuideAIPanel: View {
                     }
                 }
 
+                Toggle(isOn: Binding(
+                    get: { formatter.namesEnabled },
+                    set: { formatter.setNamesEnabled($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Clean up channel and category names")
+                            .font(.body)
+                            .foregroundStyle(Color.textPrimary)
+                        Text("Drops prefixes like “FR|”, quality markers and divider symbols, and shows quality and region as badges.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .disabled(!formatter.isEnabled)
+
                 connectionCard
                     .focusSection()
 
@@ -861,7 +878,7 @@ private struct GuideAIPanel: View {
                     .focusSection()
 
                 Label(
-                    "Only programme titles and descriptions are sent to OpenRouter — never your account details or stream links. OpenRouter charges your account for each request.",
+                    "Only programme titles and descriptions and channel and category names are sent to OpenRouter — never your account details or stream links. OpenRouter charges your account for each request.",
                     systemImage: "lock.shield"
                 )
                 .font(.caption)
@@ -977,7 +994,7 @@ private struct GuideAIPanel: View {
                 HStack(spacing: 12) {
                     Image(systemName: "sparkles")
                         .symbolEffect(.pulse, options: .repeating)
-                    Text("Formatting guide…")
+                    Text("Tidying up…")
                     Spacer()
                     Text("\(min(formatter.runCompleted + formatter.runFailed, formatter.runTotal)) of \(formatter.runTotal)")
                         .monospacedDigit()
@@ -995,7 +1012,7 @@ private struct GuideAIPanel: View {
                     .font(.callout)
             } else {
                 Text(formatter.isActive
-                     ? "Idle. Programmes are formatted as they appear in Live TV."
+                     ? "Idle. Guide entries and names are tidied as they appear in Live TV."
                      : formatter.hasAPIKey ? "Turn on the toggle above to start." : "Add an OpenRouter API key to start.")
                     .font(.callout)
                     .foregroundStyle(.secondary)

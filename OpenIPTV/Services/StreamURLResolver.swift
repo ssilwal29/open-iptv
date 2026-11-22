@@ -3,10 +3,10 @@ import OSLog
 
 private let logger = Logger(subsystem: "com.openiptv.app", category: "StreamURLResolver")
 
-/// Resolves a stream URL by making a HEAD request, capturing the server's redirect
-/// target (without following it), and rewriting any `http://` scheme to `https://`
-/// before returning. This lets us hand AVPlayer the final HTTPS URL with the
-/// provider's token preserved — ATS never sees an HTTP load.
+/// Resolves a stream URL by making a one-byte ranged GET and capturing the
+/// server's redirect target without following it. This lets us hand AVPlayer the
+/// final URL with the provider's token preserved. Schemes are kept as-is:
+/// HTTP-only panels and CDNs are common, and ATS allows cleartext.
 final class StreamURLResolver: NSObject, URLSessionTaskDelegate {
     static let shared = StreamURLResolver()
 
@@ -21,9 +21,9 @@ final class StreamURLResolver: NSObject, URLSessionTaskDelegate {
     }()
 
     /// Resolves `url` to a final playable URL. Behavior:
-    /// - If the server redirects, returns the redirect target upgraded to HTTPS.
-    /// - If the server responds directly (no redirect), returns the original URL upgraded to HTTPS.
-    /// - If the probe fails entirely, returns the original URL upgraded to HTTPS as a best effort.
+    /// - If the server redirects, returns the redirect target.
+    /// - If the server responds directly (no redirect), returns the original URL.
+    /// - If the probe fails entirely, returns the original URL as a best effort.
     func resolve(_ url: URL) async -> URL {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"

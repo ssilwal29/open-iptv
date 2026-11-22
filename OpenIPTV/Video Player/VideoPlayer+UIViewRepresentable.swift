@@ -37,8 +37,10 @@ struct OpenIPTVPlayer: UIViewControllerRepresentable {
     ///     range parallelism, prefetch, and adaptive bitrate end-to-end —
     ///     a manual byte-pump via `URLSessionDataTask` (the InsecureAssetResourceLoader
     ///     path) drains the buffer and stalls every few seconds. Relies on
-    ///     `NSAllowsArbitraryLoadsForMedia = true` in Info.plist to permit
-    ///     plain-HTTP and unusual TLS configs common on Xtream CDNs.
+    ///     `NSAllowsArbitraryLoads = true` in Info.plist to permit plain-HTTP
+    ///     and unusual TLS configs common on Xtream CDNs. Don't add
+    ///     `NSAllowsArbitraryLoadsForMedia`: its presence makes tvOS ignore
+    ///     `NSAllowsArbitraryLoads` and block all other cleartext loads.
     ///
     ///     Pass `false` only as a compatibility escape hatch for servers whose
     ///     certificate chain AVPlayer rejects despite ATS.
@@ -160,9 +162,10 @@ struct OpenIPTVPlayer: UIViewControllerRepresentable {
                 // Resume to the saved position before playing, when it's a sane
                 // seek (past the intro floor, before the tail). Otherwise start
                 // from the top.
-                let duration = playerItem.duration.seconds
-                if let resumeAt = self.resumeAt, resumeAt > 15,
-                   duration.isFinite, resumeAt < duration - 10 {
+                if let resumeAt = PlaybackSession.seekTarget(
+                    resumeAt: self.resumeAt,
+                    duration: playerItem.duration.seconds
+                ) {
                     self.avplayer.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 1)) { _ in
                         self.avplayer.play()
                     }

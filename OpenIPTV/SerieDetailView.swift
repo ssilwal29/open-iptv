@@ -752,7 +752,7 @@ private struct EpisodeTile: View {
     @ViewBuilder
     private var thumbnail: some View {
         if let episode, !episode.movieImage.isEmpty {
-            LazyImage(url: episode.movieImage.secureURL) { state in
+            LazyImage(url: URL(string: episode.movieImage)) { state in
                 if let image = state.image {
                     image.resizable().scaledToFill()
                 } else if state.error != nil {

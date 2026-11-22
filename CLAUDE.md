@@ -18,10 +18,12 @@ subsequent launches render instantly from disk and only sync deltas.
 
 ## Build & Run
 
-Open `OpenIPTV.xcodeproj` in Xcode and run on a tvOS simulator or Apple TV. Files
-are added to the project via explicit references in `project.pbxproj` (no
-synchronized folder groups). CI (`.github/workflows/ci.yml`) runs `xcodebuild build`
-and then `xcodebuild test` on a tvOS simulator.
+Run `./scripts/fetch-vlckit.sh` once after cloning (and whenever its pin
+changes), then open `OpenIPTV.xcodeproj` in Xcode and run on a tvOS simulator or
+Apple TV. Files are added to the project via explicit references in
+`project.pbxproj` (no synchronized folder groups). CI (`.github/workflows/ci.yml`)
+fetches VLCKit (cached by the script's hash), then runs `xcodebuild build` and
+`xcodebuild test` on a tvOS simulator.
 
 Targets:
 - **OpenIPTV** — the app.
@@ -32,8 +34,16 @@ Targets:
 - **OpenIPTVTests** — Swift Testing unit tests hosted in the app (`@testable import
   OpenIPTV`). Run with ⌘U.
 
-**Dependency (SPM):** [Nuke / NukeUI](https://github.com/kean/Nuke) for image loading.
-That's the only third-party dependency.
+**Dependencies:**
+- [Nuke / NukeUI](https://github.com/kean/Nuke) (SPM) for image loading.
+- **TVVLCKit 3.7.4** (VideoLAN's official binary, LGPL-2.1) for containers AVPlayer
+  can't open. ~600 MB unpacked, so not committed: `scripts/fetch-vlckit.sh`
+  downloads it, verifies the SHA-256 and unpacks it into git-ignored
+  `Vendor/TVVLCKit/`. The app target links and embeds the dynamic
+  `TVVLCKit.xcframework` directly ("Embed Frameworks" phase), not via SPM:
+  stable VLCKit 3.x ships only as a `.tar.xz` pod, and the SPM-packaged 4.0 is
+  alpha. Keep it dynamic and embedded (LGPL relinking). To upgrade, take
+  `source.http`/`sha256` from the TVVLCKit podspec on the CocoaPods CDN.
 
 ## Architecture
 
@@ -53,7 +63,10 @@ gates the app:
 
 1. `XtreamAPIService` (conforms to `IPTVRepository`) is the only network layer. All
    endpoints are `async throws` over `URLSession`, with HTTPS-first + HTTP fallback
-   for self-signed servers and exponential-backoff retry.
+   and exponential-backoff retry. It falls back on TLS/connection failures, HTTP
+   5xx (e.g. a Cloudflare 521 when only one scheme reaches the panel) and on a
+   web page where JSON was expected (`AppError.unexpectedContent`, e.g. an ISP
+   block page or captive portal).
 2. `PlaylistSyncService` (a `@ModelActor`) orchestrates batch sync: fetches categories
    + content, upserts `CategoryEntity`/`MovieEntity`/`SerieEntity`/`LiveEntity` into
    SwiftData, prunes stale rows, and reports `SyncProgress` back to `ContentViewModel`.
@@ -75,7 +88,14 @@ gates the app:
   `io.OpenIPTV.profile.password`, account = `Profile.id`), never in SwiftData. Use
   `Profile.setPassword(_)` / `resolvedPassword()` / `clearPassword()`. See
   `Support/KeychainHelper.swift`. The optional parental PIN is also Keychain-only
-  (service `io.OpenIPTV.profile.parentalPIN`).
+  (service `io.OpenIPTV.profile.parentalPIN`). `setPassword` **throws**, and
+  `saveProfile` writes the Keychain before touching the profile, so a Keychain
+  failure surfaces as a setup error instead of a profile with no password. The
+  Keychain fails with `errSecMissingEntitlement` (-34018) in **unsigned** builds
+  (`CODE_SIGNING_ALLOWED=NO`, as CI uses), so run the app from a signed build;
+  simulator builds sign ad hoc with no team needed. `saveProfile` posts
+  `.profileCredentialsDidChange` so `RootView` rebuilds the repository on
+  password-only edits.
 - **Removing a profile** goes through `ModelContext.removeProfile(_:)`, which deletes
   its progress rows and Keychain secrets and sweeps orphans *immediately* — orphans
   left behind would be adopted by `RootView`'s legacy backfill when one profile
@@ -120,37 +140,81 @@ Catch-up (`CatchupView`, channels with `tv_archive == 1`) lists
 `/timeshift/{user}/{pass}/{minutes}/{yyyy-MM-dd:HH-mm}/{id}.m3u8`, using the panel's
 server-local start string verbatim.
 
-**AI guide formatting (optional, off by default).** `EPGFormatter` (`@MainActor
-@Observable` singleton) tidies guide text through OpenRouter (`OpenRouterClient`,
-default model `google/gemini-3.8-flash`, strict JSON-schema output with a no-schema
-retry on HTTP 400). Views call `request(_:)` for listings they show and render
-`display(for:)` (raw text until the formatted version arrives). Requests are
-debounced into batches of 25 (≤2 in flight), deduplicated by a SHA-256 of the text
-(`EPGFormatterPrompt.cacheKey`, includes a prompt `version`), and cached on disk in
-Caches. Fatal errors (bad key, no credits, unknown model), 3 consecutive failures, or
-the per-session cap (`sessionLimit`) pause it until `resume()`/a settings change.
-Only programme titles/descriptions are sent — never credentials or stream URLs. The
-API key is Keychain-only (service `io.OpenIPTV.openrouter`); enable flag and model
-live in UserDefaults (`epgAI.*`). Settings → Guide (AI) holds the controls and
-status; `EPGFormattingStatus` is the progress pill in Live TV and Catch-up.
+**AI clean-up (optional, off by default).** `EPGFormatter` (`@MainActor
+@Observable` singleton) tidies guide text and channel/category names through
+OpenRouter (`OpenRouterClient`, default model `google/gemini-3.8-flash`, strict
+JSON-schema output with a no-schema retry on HTTP 400). Two kinds of job share one
+queue, key, pause state, session cap (`sessionLimit`, items) and progress:
+- **Guide:** views call `request(_:)` for listings they show and render
+  `display(for:)`. Prompt and validation live in `EPGFormatterPrompt`; batches of 25.
+- **Names:** views call `requestNames(_:kind:)` from each row's debounced `.task`
+  (never for a whole list: there are tens of thousands of channels) and render
+  `displayName(_:kind:)` → `NameDisplay` (`listLabel` keeps raw names upper-cased
+  as before). `ChannelNamePrompt` holds the prompt and validation; batches of 40.
+  Channels get quality/tags as badges, region (shown only when it differs from the
+  list's) and an event line for PPV feeds; a divider entry (`##### FRANCE 4K #####`)
+  renders as a section label but stays selectable. Categories and dividers keep
+  quality words in the name ("France 4K" vs "France HD"), never as badges.
+  Gated by `namesEnabled` (`epgAI.names`, default on).
+
+Both show raw text until the formatted version arrives. Each batch holds one kind.
+Results are deduplicated by a SHA-256 of the text plus a prompt version
+(`AIFormatterCacheKey`) and cached in Caches (`EPGFormatCache.json`,
+`NameFormatCache.json`). Fatal errors (bad key, no credits, unknown model), 3
+consecutive failures, or the session cap pause it until `resume()`/a settings
+change. Only programme titles/descriptions and channel/category names are sent —
+never credentials or stream URLs. The API key is Keychain-only (service
+`io.OpenIPTV.openrouter`); `setAPIKey` throws if the Keychain refuses it. Flags and
+model live in UserDefaults (`epgAI.*`). Settings → AI Clean-up holds the controls
+and status; `EPGFormattingStatus` is the progress pill in Live TV and Catch-up.
 `OpenRouterClient` is the only network call outside `IPTVRepository`.
+tvOS has no pasteboard, so Simulator builds (only) import the key from the
+`OPENROUTER_API_KEY` launch environment; `scripts/sim-openrouter-key.sh` relaunches
+the app with it.
 
 ### Video Playback
 
 VOD covers present `PlaybackScreen(playback:)` (a `ResolvedPlayback` with Info-panel
-`PlaybackMetadata` and an optional `UpNext`). When an episode ends, `PlaybackScreen`
-swaps the player for a focusable SwiftUI "Up Next" screen (not an overlay — the
-player view controller would keep focus). Episode requests are built by
-`EpisodePlayback`. Live full screen uses `LiveFullscreenPlayer`, which adds
-Previous/Next Channel to the transport bar (`transportBarCustomMenuItems`).
-Underneath, `VideoPlayerView` → `OpenIPTVPlayer` (`UIViewControllerRepresentable`
-over `AVPlayerViewController`). Screensaver suppression is reference-counted via
-`IdleTimerGuard`. For self-signed servers,
-`StreamURLResolver` + `InsecureAssetResourceLoader` broker the connection via a custom
-`AVAssetResourceLoaderDelegate` (custom `openiptv://` scheme). Playback is AVPlayer-only.
+`PlaybackMetadata`, an optional `UpNext` and a `PlaybackEngine`). When an episode
+ends, `PlaybackScreen` swaps the player for a focusable SwiftUI "Up Next" screen
+(not an overlay — the player view controller would keep focus). Requests are
+built by `MoviePlayback` and `EpisodePlayback` only; don't hand-build a VOD
+`ResolvedPlayback`, or the engine is lost. Live full screen uses
+`LiveFullscreenPlayer`, which adds Previous/Next Channel to the transport bar
+(`transportBarCustomMenuItems`).
 
-Stream URLs: `https://{server}/movie/{username}/{password}/{streamId}.{ext}` for
-movies; live and episodes are constructed analogously in their detail views.
+**Two players.** `PlaybackEngine.forContainer(container_extension)` picks one:
+`mp4`/`m4v`/`mov`/`m3u8` → `.native`, everything else (MKV, TS, AVI, WebM, an
+empty extension…) → `.vlc`, because AVFoundation rejects `video/x-matroska` and
+progressive `video/mp2t`, while VLC plays every native format too. Decide from the
+catalog's extension, never the URL: `StreamURLResolver` follows the panel's
+redirect to an extension-less storage URL. Live and catch-up are HLS → native.
+- `.native`: `VideoPlayerView` → `OpenIPTVPlayer` (`UIViewControllerRepresentable`
+  over `AVPlayerViewController`). For self-signed servers, `StreamURLResolver` +
+  `InsecureAssetResourceLoader` broker the connection via a custom
+  `AVAssetResourceLoaderDelegate` (custom `openiptv://` scheme).
+- `.vlc`: `VLCPlayerView` (SwiftUI controls: ±10 s, play/pause, scrubber,
+  Audio & Subtitles panel; Menu closes panel → controls → player) over
+  `VLCPlayerController` (`@Observable`, owns the `VLCMediaPlayer`, created in
+  `start` so throwaway `@State` defaults don't spin up libVLC). TVVLCKit 3.7's
+  state enum is unreliable: it reports `buffering` the whole time frames play and
+  never `playing`/`paused`. The controller infers playing from the clock
+  advancing, paused from `isPlaying == false`, buffering from a stalled clock, and
+  only trusts `error`/`ended`/`stopped`.
+- Both share `PlaybackSession`: resume point (`seekTarget`: >15 s in, >10 s from
+  the end), 5 s progress saves, final save, `IdleTimerGuard` (reference-counted
+  screensaver suppression) and the Top Shelf refresh.
+
+Stream URLs: `{scheme}://{host}[:port]/movie/{username}/{password}/{streamId}.{ext}`
+for movies; `live`, `series` and `timeshift` follow the same shape. All of them,
+plus `player_api.php`, are built by `XtreamAPIService` from an `XtreamEndpoint`
+(the parsed server URL: scheme, host, port, path prefix), with credentials
+escaped. The scheme is the one the API last answered on, starting from the scheme
+saved on the profile: setup stores the server URL with the scheme that worked.
+Nothing forces HTTPS. Many panels and image hosts are HTTP-only, and ATS allows
+cleartext via `NSAllowsArbitraryLoads`. Never add `NSAllowsArbitraryLoadsForMedia`
+(or another narrower ATS key) next to it, because tvOS then ignores
+`NSAllowsArbitraryLoads`; `AppTransportSecurityTests` guards this.
 
 ### Content Filtering
 

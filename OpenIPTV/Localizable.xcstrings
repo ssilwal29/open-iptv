@@ -1,7 +1,500 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    " " : {
 
+    },
+    " LIVE" : {
+
+    },
+    "%@  %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@  %2$@"
+          }
+        }
+      }
+    },
+    "%@ · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ · %2$@"
+          }
+        }
+      }
+    },
+    "%@: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@: %2$@"
+          }
+        }
+      }
+    },
+    "%lld" : {
+
+    },
+    "%lld min left" : {
+
+    },
+    "%lld of %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld of %2$lld"
+          }
+        }
+      }
+    },
+    "%lldh %lldm left" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lldh %2$lldm left"
+          }
+        }
+      }
+    },
+    "Add Account" : {
+
+    },
+    "Add an OpenRouter API key to start." : {
+
+    },
+    "Add to Favorites" : {
+
+    },
+    "Already up to date" : {
+
+    },
+    "AUTO-SYNC INTERVAL" : {
+
+    },
+    "Back" : {
+
+    },
+    "Cancel" : {
+
+    },
+    "Catch-up" : {
+
+    },
+    "Categories" : {
+
+    },
+    "Change" : {
+
+    },
+    "Change Key" : {
+
+    },
+    "Change PIN" : {
+
+    },
+    "Clear Cache" : {
+
+    },
+    "Continue" : {
+
+    },
+    "Continue Watching" : {
+
+    },
+    "Couldn't read the model's response: %@" : {
+
+    },
+    "Couldn't read the server's data — %@. The response may be in an unexpected format." : {
+
+    },
+    "Create a key at openrouter.ai/keys and enter it here. It's stored in the Keychain on this Apple TV and only sent to OpenRouter." : {
+
+    },
+    "Current account" : {
+
+    },
+    "Done" : {
+
+    },
+    "Edit Credentials" : {
+
+    },
+    "Episodes" : {
+
+    },
+    "Expired %@" : {
+
+    },
+    "Expires in %lld days" : {
+
+    },
+    "Expires today" : {
+
+    },
+    "Expires tomorrow" : {
+
+    },
+    "Failed to load content" : {
+
+    },
+    "Failed: %@" : {
+
+    },
+    "Favorite" : {
+
+    },
+    "Fixes messy programme titles, pulls out episode numbers and genres, and shortens long descriptions." : {
+
+    },
+    "Formatted by AI" : {
+
+    },
+    "Formatting guide" : {
+
+    },
+    "Formatting guide…" : {
+
+    },
+    "Full Screen" : {
+
+    },
+    "Go to Movie" : {
+
+    },
+    "Go to Series" : {
+
+    },
+    "HD  ·  HLS" : {
+
+    },
+    "Hide adult content" : {
+
+    },
+    "Hides movies and channels flagged as adult." : {
+
+    },
+    "Hides movies and channels flagged as adult. Turning this off requires the PIN." : {
+
+    },
+    "Idle. Programmes are formatted as they appear in Live TV." : {
+
+    },
+    "IPTV" : {
+
+    },
+    "Last run: %lld formatted" : {
+
+    },
+    "Last run: %lld formatted, %lld failed" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Last run: %1$lld formatted, %2$lld failed"
+          }
+        }
+      }
+    },
+    "Less than a minute left" : {
+
+    },
+    "Live TV" : {
+
+    },
+    "Loading guide…" : {
+
+    },
+    "Loading live channels…" : {
+
+    },
+    "Loading movies…" : {
+
+    },
+    "Loading series…" : {
+
+    },
+    "Manage the credentials used to connect" : {
+
+    },
+    "Mark as Watched" : {
+
+    },
+    "Model" : {
+
+    },
+    "MORE" : {
+
+    },
+    "Movies" : {
+
+    },
+    "Movies you start will appear here so you can pick up where you left off." : {
+
+    },
+    "Movies, series, and live TV from your Xtream Codes account" : {
+
+    },
+    "Never expires" : {
+
+    },
+    "No account configured. Please set up your IPTV account first." : {
+
+    },
+    "No archived programmes for this channel." : {
+
+    },
+    "No art" : {
+
+    },
+    "No categories match “%@”" : {
+
+    },
+    "No description available." : {
+
+    },
+    "No episodes available for this season." : {
+
+    },
+    "No guide for this channel" : {
+
+    },
+    "No guide information right now" : {
+
+    },
+    "No internet connection. Reconnect and try again." : {
+
+    },
+    "No movies in this category" : {
+
+    },
+    "No series in this category" : {
+
+    },
+    "Not set" : {
+
+    },
+    "NOW" : {
+
+    },
+    "Off — anyone can show adult content" : {
+
+    },
+    "On" : {
+
+    },
+    "Only programme titles and descriptions are sent to OpenRouter — never your account details or stream links. OpenRouter charges your account for each request." : {
+
+    },
+    "Open" : {
+
+    },
+    "OpenIPTV" : {
+      "comment" : "The accessibility label for the app's wordmark.",
+      "isCommentAutoGenerated" : true
+    },
+    "OpenRouter API key" : {
+
+    },
+    "OpenRouter API Key" : {
+
+    },
+    "OpenRouter error %lld: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "OpenRouter error %1$lld: %2$@"
+          }
+        }
+      }
+    },
+    "OpenRouter is rate limiting requests. Retrying shortly." : {
+
+    },
+    "OpenRouter rejected the API key." : {
+
+    },
+    "Parental PIN" : {
+
+    },
+    "Paused after %lld programmes this session to limit cost. Choose Resume to continue." : {
+
+    },
+    "Paused after repeated errors: %@" : {
+
+    },
+    "PIN" : {
+
+    },
+    "Play" : {
+
+    },
+    "Play from Beginning" : {
+
+    },
+    "Play Now" : {
+
+    },
+    "Preparing your library…" : {
+
+    },
+    "REFRESH LIST" : {
+      "comment" : "A label for a refresh button.",
+      "isCommentAutoGenerated" : true
+    },
+    "Refresh Now" : {
+
+    },
+    "Refreshing…" : {
+
+    },
+    "REFRESHING…" : {
+
+    },
+    "Remove" : {
+
+    },
+    "Remove %@?" : {
+
+    },
+    "Remove Account" : {
+
+    },
+    "Remove Favorite" : {
+      "comment" : "A label for a button that removes a channel from the user's favorites.",
+      "isCommentAutoGenerated" : true
+    },
+    "Remove PIN" : {
+
+    },
+    "Removing account…" : {
+
+    },
+    "Resume" : {
+
+    },
+    "Save" : {
+
+    },
+    "Search categories" : {
+
+    },
+    "Search channels" : {
+
+    },
+    "Search Movies, Series and Channels" : {
+
+    },
+    "Select a channel to see what's on, then choose Full Screen to watch." : {
+
+    },
+    "Series" : {
+
+    },
+    "Series you start will appear here so you can pick up where you left off." : {
+
+    },
+    "Server unreachable after several attempts: %@" : {
+
+    },
+    "Set Key" : {
+
+    },
+    "Set PIN" : {
+
+    },
+    "sk-or-…" : {
+
+    },
+    "Starting in %llds" : {
+
+    },
+    "STATUS" : {
+
+    },
+    "Switch to this account" : {
+
+    },
+    "Sync failed" : {
+
+    },
+    "Synced %lld items in %@ · pruned %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Synced %1$lld items in %2$@ · pruned %3$lld"
+          }
+        }
+      }
+    },
+    "Syncing… %lld%%" : {
+
+    },
+    "Test Connection" : {
+
+    },
+    "The model isn't available: %@" : {
+
+    },
+    "The model returned an empty response." : {
+
+    },
+    "The OpenRouter model id used to format the guide. A fast, low-cost model is best." : {
+
+    },
+    "The server rejected that username or password." : {
+
+    },
+    "The server returned an unexpected response (HTTP %lld)." : {
+
+    },
+    "The server URL is invalid. Please check your settings." : {
+
+    },
+    "There's no account configured." : {
+
+    },
+    "This programme can't be played from the archive." : {
+
+    },
+    "This signs out of the account on this Apple TV and deletes its downloaded library, favorites and watch progress." : {
+
+    },
+    "Tidy up the TV guide with AI" : {
+
+    },
+    "Try Again" : {
+
+    },
+    "Turn on the toggle above to start." : {
+
+    },
+    "UP NEXT" : {
+
+    },
+    "Use Default" : {
+
+    },
+    "Welcome to OpenIPTV" : {
+
+    },
+    "Works — sample became “%@”" : {
+
+    },
+    "Wrapping up…" : {
+
+    },
+    "Your OpenRouter account is out of credits." : {
+
+    }
   },
-  "version" : "1.0"
+  "version" : "1.1"
 }

@@ -43,6 +43,8 @@ private struct RootView: View {
     @AppStorage("activeProfileId") private var activeProfileId: String = ""
 
     @State private var repository: XtreamAPIService?
+    /// What `repository` was built from, so `refreshRepository` can skip no-ops.
+    @State private var repositoryCredentials: XtreamCredentials?
 
     private var isConfigured: Bool { !profiles.isEmpty }
 
@@ -81,19 +83,29 @@ private struct RootView: View {
         .onChange(of: activeProfile?.username) { _, _ in
             refreshRepository()
         }
+        // Password-only edits change nothing @Query can see.
+        .onReceive(NotificationCenter.default.publisher(for: .profileCredentialsDidChange)) { note in
+            if (note.object as? String) == activeProfile?.id { refreshRepository() }
+        }
     }
 
+    /// Rebuilds the repository from the active profile, unless the credentials
+    /// are unchanged. Several triggers can fire for one edit, and a needless
+    /// rebuild would drop the scheme the current service has learned.
     private func refreshRepository() {
-        if let profile = activeProfile {
-            let credentials = XtreamCredentials(
-                serverURL: profile.serverURL,
-                username: profile.username,
-                password: profile.resolvedPassword()
-            )
-            repository = XtreamAPIService(credentials: credentials)
-        } else {
+        guard let profile = activeProfile else {
             repository = nil
+            repositoryCredentials = nil
+            return
         }
+        let credentials = XtreamCredentials(
+            serverURL: profile.serverURL,
+            username: profile.username,
+            password: profile.resolvedPassword()
+        )
+        guard repository == nil || credentials != repositoryCredentials else { return }
+        repositoryCredentials = credentials
+        repository = XtreamAPIService(credentials: credentials)
     }
 
     /// On first launch of the multi-profile build, `activeProfileId` is empty.

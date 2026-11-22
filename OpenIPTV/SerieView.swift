@@ -254,7 +254,9 @@ private struct SerieContinueWatchingRail: View {
         guard resolvingId == nil, let repository else { return }
         let episodeId = entry.episodeId
         let episode = self.episode(for: episodeId)
-        let ext = (episode?.containerExtension.isEmpty == false) ? episode!.containerExtension : "mp4"
+        // Without the episode row the container is unknown: the URL falls back
+        // to `.mp4` and VLC plays it, since VLC opens whatever the file really is.
+        let ext = episode?.containerExtension ?? ""
         guard !episodeId.isEmpty,
               let raw = repository.episodeStreamURL(episodeId: episodeId, containerExtension: ext)
         else { return }
@@ -283,7 +285,8 @@ private struct SerieContinueWatchingRail: View {
                     episodeId: episodeId,
                     season: entry.seasonNumber,
                     number: entry.episodeNumber
-                )
+                ),
+                engine: .forContainer(ext)
             )
             resolvingId = nil
         }

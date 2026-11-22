@@ -25,14 +25,16 @@ final class SetupViewModel {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            let account = try await XtreamAPIService.authenticate(
+            let auth = try await XtreamAPIService.authenticate(
                 serverURL: serverURL,
                 username: username,
                 password: password
             )
+            // Save the URL with the scheme that answered (e.g. "http://…"
+            // for an HTTP-only panel), so stream URLs use it from the start.
             let saved = try modelContext.saveProfile(
-                from: account,
-                serverURL: serverURL,
+                from: auth.account,
+                serverURL: auth.serverURL,
                 name: name,
                 profileId: profileId
             )

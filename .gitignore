@@ -39,3 +39,6 @@ fastlane/test_output
 # Local editor state
 .vscode/
 .idea/
+
+# TVVLCKit binary, fetched by scripts/fetch-vlckit.sh
+Vendor/TVVLCKit/

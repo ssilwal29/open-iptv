@@ -25,7 +25,7 @@ final class SerieEntity {
     var category: CategoryEntity?
     @Relationship(deleteRule: .cascade, inverse: \SeasonEntity.serie) var seasons: [SeasonEntity] = []
 
-    var coverURL: URL? { cover.secureURL }
+    var coverURL: URL? { URL(string: cover) }
 
     init(
         seriesId: Int,

@@ -26,6 +26,15 @@ jobs:
           echo "Available tvOS SDKs:"
           xcodebuild -showsdks | grep -i tvos || true
 
+      - name: Cache TVVLCKit
+        uses: actions/cache@v4
+        with:
+          path: Vendor/TVVLCKit
+          key: tvvlckit-${{ hashFiles('scripts/fetch-vlckit.sh') }}
+
+      - name: Fetch TVVLCKit
+        run: ./scripts/fetch-vlckit.sh
+
       - name: Resolve SPM dependencies
         run: |
           xcodebuild -resolvePackageDependencies \

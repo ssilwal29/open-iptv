@@ -225,11 +225,20 @@ struct Wordmark: View {
     var size: CGFloat = 44
 
     var body: some View {
-        (Text("Open").foregroundStyle(Color.textPrimary)
-         + Text("IPTV").foregroundStyle(Color.progressFill))
+        Text(Self.mark)
             .font(.system(size: size, weight: .heavy, design: .rounded))
             .accessibilityLabel("OpenIPTV")
     }
+
+    /// Built as an AttributedString, not `Text` concatenation (deprecated in
+    /// tvOS 26). This also keeps the brand name out of the localization catalog.
+    private static let mark: AttributedString = {
+        var open = AttributedString("Open")
+        open.foregroundColor = .textPrimary
+        var iptv = AttributedString("IPTV")
+        iptv.foregroundColor = .progressFill
+        return open + iptv
+    }()
 }
 
 extension View {

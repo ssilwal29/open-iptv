@@ -131,20 +131,7 @@ enum EPGFormatterPrompt {
     /// Accepts `{"programmes":[…]}`, a bare array, or either wrapped in a
     /// Markdown code fence / surrounding prose.
     static func parse(_ content: String) throws -> [OutputItem] {
-        var text = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.hasPrefix("```") {
-            text = text
-                .replacingOccurrences(of: "```json", with: "")
-                .replacingOccurrences(of: "```", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        // Trim prose around the JSON value.
-        if let start = text.firstIndex(where: { $0 == "{" || $0 == "[" }),
-           let end = text.lastIndex(where: { $0 == "}" || $0 == "]" }),
-           start < end {
-            text = String(text[start...end])
-        }
-        let data = Data(text.utf8)
+        let data = OpenRouterClient.jsonPayload(from: content)
         struct Wrapper: Decodable { let programmes: [OutputItem] }
         if let wrapped = try? JSONDecoder().decode(Wrapper.self, from: data) {
             return wrapped.programmes
@@ -178,20 +165,31 @@ enum EPGFormatterPrompt {
 
     /// Stable cache key for a raw programme's text.
     static func cacheKey(title: String, description: String) -> String {
-        let input = "\(version)\u{1F}\(title)\u{1F}\(description)"
+        AIFormatterCacheKey.make(version, title, description)
+    }
+}
+
+/// SHA-256 of the joined parts: the on-disk cache keys for AI-formatted text.
+/// Include the prompt version as a part so a prompt change redoes the cache.
+enum AIFormatterCacheKey {
+    static func make(_ parts: String...) -> String {
+        let input = parts.joined(separator: "\u{1F}")
         return SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
 
 // MARK: - Formatter
 
-/// AI clean-up of guide text through OpenRouter.
+/// AI clean-up through OpenRouter of guide text (programme titles and
+/// descriptions) and of channel and category names.
 ///
-/// Views call `request(_:)` for programmes they're about to show and render
-/// `display(for:)`, which returns the formatted version once it arrives
-/// (this object is `@Observable`, so they update automatically). Requests are
-/// coalesced into batches, deduplicated by text, and cached on disk, so a
-/// programme is sent at most once. Progress is exposed for the UI.
+/// Views call `request(_:)` / `requestNames(_:kind:)` for what they're about
+/// to show and render `display(for:)` / `displayName(_:kind:)`, which return
+/// the formatted version once it arrives (this object is `@Observable`, so
+/// they update automatically). Requests are coalesced into batches (one kind
+/// per batch, each with its own prompt), deduplicated by text, and cached on
+/// disk, so a text is sent at most once. Both kinds share the key, model,
+/// pause state, session cap and progress.
 @MainActor
 @Observable
 final class EPGFormatter {
@@ -201,22 +199,30 @@ final class EPGFormatter {
 
     private enum Keys {
         static let enabled = "epgAI.enabled"
+        static let namesEnabled = "epgAI.names"
         static let model = "epgAI.model"
         static let keychainService = "io.OpenIPTV.openrouter"
         static let keychainAccount = "apiKey"
+        /// Launch environment variable a Simulator build imports the key from.
+        static let launchEnvironmentKey = "OPENROUTER_API_KEY"
     }
 
     private(set) var isEnabled: Bool
+    /// Channel/category name clean-up; on by default, applies only while
+    /// `isEnabled`.
+    private(set) var namesEnabled: Bool
     private(set) var model: String
     /// Last 4 characters of the saved key, for display. Nil when no key.
     private(set) var apiKeyHint: String?
 
     var hasAPIKey: Bool { apiKeyHint != nil }
     var isActive: Bool { isEnabled && hasAPIKey }
+    private var showsNames: Bool { isEnabled && namesEnabled }
 
     // MARK: Results + progress
 
     private(set) var results: [String: FormattedProgramme] = [:]
+    private(set) var nameResults: [String: FormattedName] = [:]
 
     /// Counters for the current (or last) run — a run starts when work arrives
     /// while idle and ends when the queue drains.
@@ -235,36 +241,62 @@ final class EPGFormatter {
         runTotal == 0 ? 0 : Double(runCompleted + runFailed) / Double(runTotal)
     }
 
-    var cachedCount: Int { results.count }
+    var cachedCount: Int { results.count + nameResults.count }
 
     // MARK: Tuning
 
-    private static let batchSize = 25
+    private static let programmeBatchSize = 25
+    /// Names are short, so more fit in one request.
+    private static let nameBatchSize = 40
     private static let maxConcurrentRequests = 2
     private static let debounce: Duration = .milliseconds(400)
-    /// Upper bound on programmes sent per app session — a guard against an
-    /// unexpected loop running up the user's OpenRouter bill.
-    static let sessionLimit = 1500
-    private static let maxCachedEntries = 5000
+    /// Upper bound on items (programmes + names) sent per app session — a
+    /// guard against an unexpected loop running up the user's OpenRouter bill.
+    static let sessionLimit = 3000
+    private static let maxCachedProgrammes = 5000
+    private static let maxCachedNames = 10000
 
     // MARK: Queue state (not observed)
 
-    @ObservationIgnored private var pending: [(key: String, listing: EPGListing)] = []
+    private enum Job {
+        case programme(key: String, listing: EPGListing)
+        case name(key: String, raw: String, kind: NameKind)
+
+        var key: String {
+            switch self {
+            case .programme(let key, _), .name(let key, _, _): return key
+            }
+        }
+
+        var isName: Bool {
+            if case .name = self { return true }
+            return false
+        }
+    }
+
+    @ObservationIgnored private var pending: [Job] = []
     @ObservationIgnored private var queuedKeys = Set<String>()
     @ObservationIgnored private var failedKeys = Set<String>()
     @ObservationIgnored private var activeRequests = 0
     @ObservationIgnored private var consecutiveFailures = 0
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var programmesDirty = false
+    @ObservationIgnored private var namesDirty = false
 
     private init() {
         let defaults = UserDefaults.standard
         isEnabled = defaults.bool(forKey: Keys.enabled)
+        namesEnabled = defaults.object(forKey: Keys.namesEnabled) as? Bool ?? true
         model = defaults.string(forKey: Keys.model) ?? OpenRouterClient.defaultModel
+        #if targetEnvironment(simulator)
+        Self.importLaunchKey(from: ProcessInfo.processInfo.environment)
+        #endif
         apiKeyHint = Self.readKey().map(Self.hint(for:))
-        // Loaded up front (small file) rather than lazily from `display`,
+        // Loaded up front (small files) rather than lazily from `display`,
         // which runs during view updates where mutating state is unsafe.
-        results = Self.loadCache()
+        results = Self.loadCache(Self.programmeCacheURL, version: EPGFormatterPrompt.version)
+        nameResults = Self.loadCache(Self.nameCacheURL, version: ChannelNamePrompt.version)
     }
 
     // MARK: - Public API
@@ -294,27 +326,38 @@ final class EPGFormatter {
         )
     }
 
+    /// The cleaned-up name when available (and name clean-up is on), the raw
+    /// name otherwise.
+    func displayName(_ raw: String, kind: NameKind) -> NameDisplay {
+        guard showsNames, let formatted = nameResults[ChannelNamePrompt.cacheKey(kind: kind, name: raw)] else {
+            return .raw(raw)
+        }
+        return ChannelNamePrompt.display(for: formatted)
+    }
+
     /// Queues programmes for formatting. Cheap to call repeatedly: cached,
     /// queued, in-flight and failed programmes are skipped.
     func request(_ listings: [EPGListing]) {
         guard isActive, !isPaused else { return }
-        var added = 0
-        for listing in listings where !listing.title.isEmpty {
-            let key = EPGFormatterPrompt.cacheKey(title: listing.title, description: listing.description)
-            guard results[key] == nil, !queuedKeys.contains(key), !failedKeys.contains(key) else { continue }
-            queuedKeys.insert(key)
-            pending.append((key, listing))
-            added += 1
-        }
-        guard added > 0 else { return }
-        if !isRunning {
-            runTotal = 0
-            runCompleted = 0
-            runFailed = 0
-        }
-        runTotal += added
-        isRunning = true
-        scheduleFlush()
+        enqueue(listings.compactMap { listing in
+            listing.title.isEmpty ? nil : .programme(
+                key: EPGFormatterPrompt.cacheKey(title: listing.title, description: listing.description),
+                listing: listing
+            )
+        })
+    }
+
+    /// Queues channel or category names for clean-up. Cheap to call
+    /// repeatedly, like `request(_:)`.
+    func requestNames(_ names: [String], kind: NameKind) {
+        guard isActive, namesEnabled, !isPaused else { return }
+        enqueue(names.compactMap { raw in
+            raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .name(
+                key: ChannelNamePrompt.cacheKey(kind: kind, name: raw),
+                raw: raw,
+                kind: kind
+            )
+        })
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -327,6 +370,16 @@ final class EPGFormatter {
         }
     }
 
+    func setNamesEnabled(_ enabled: Bool) {
+        namesEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Keys.namesEnabled)
+        if enabled {
+            unpause()
+        } else {
+            cancelQueue(where: \.isName)
+        }
+    }
+
     func setModel(_ newModel: String) {
         let trimmed = newModel.trimmingCharacters(in: .whitespacesAndNewlines)
         model = trimmed.isEmpty ? OpenRouterClient.defaultModel : trimmed
@@ -334,10 +387,13 @@ final class EPGFormatter {
         unpause()
     }
 
-    func setAPIKey(_ key: String) {
+    /// Stores the key in the Keychain. Throws when the Keychain refuses it
+    /// (e.g. an unsigned build), so the caller can say so instead of showing
+    /// a key that isn't there.
+    func setAPIKey(_ key: String) throws {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        try? KeychainHelper.save(Data(trimmed.utf8), service: Keys.keychainService, account: Keys.keychainAccount)
+        try KeychainHelper.save(Data(trimmed.utf8), service: Keys.keychainService, account: Keys.keychainAccount)
         apiKeyHint = Self.hint(for: trimmed)
         unpause()
     }
@@ -349,16 +405,19 @@ final class EPGFormatter {
     }
 
     /// Clears a pause (after the user fixed the cause) and forgets failures so
-    /// those programmes are tried again.
+    /// those items are tried again.
     func resume() {
         unpause()
     }
 
     func clearCache() {
         results = [:]
+        nameResults = [:]
         failedKeys.removeAll()
         saveTask?.cancel()
-        if let url = Self.cacheURL {
+        programmesDirty = false
+        namesDirty = false
+        for url in [Self.programmeCacheURL, Self.nameCacheURL].compactMap({ $0 }) {
             try? FileManager.default.removeItem(at: url)
         }
     }
@@ -387,6 +446,28 @@ final class EPGFormatter {
 
     // MARK: - Queue
 
+    private func enqueue(_ jobs: [Job]) {
+        var added = 0
+        for job in jobs {
+            let key = job.key
+            guard results[key] == nil, nameResults[key] == nil,
+                  !queuedKeys.contains(key), !failedKeys.contains(key)
+            else { continue }
+            queuedKeys.insert(key)
+            pending.append(job)
+            added += 1
+        }
+        guard added > 0 else { return }
+        if !isRunning {
+            runTotal = 0
+            runCompleted = 0
+            runFailed = 0
+        }
+        runTotal += added
+        isRunning = true
+        scheduleFlush()
+    }
+
     private func scheduleFlush() {
         guard flushTask == nil else { return }
         flushTask = Task { [weak self] in
@@ -400,12 +481,23 @@ final class EPGFormatter {
     private func drain() {
         while activeRequests < Self.maxConcurrentRequests, !pending.isEmpty, !isPaused, isActive {
             if sessionSent >= Self.sessionLimit {
-                pause(String(localized: "Paused after \(Self.sessionLimit) programmes this session to limit cost. Choose Resume to continue."))
+                pause(String(localized: "Paused after \(Self.sessionLimit) items this session to limit cost. Choose Resume to continue."))
                 return
             }
-            let count = min(Self.batchSize, pending.count, Self.sessionLimit - sessionSent)
-            let batch = Array(pending.prefix(count))
-            pending.removeFirst(count)
+            // One kind per batch (each has its own prompt): the oldest job's.
+            let names = pending[0].isName
+            let limit = min(names ? Self.nameBatchSize : Self.programmeBatchSize, Self.sessionLimit - sessionSent)
+            var selected: [Job] = []
+            var rest: [Job] = []
+            for job in pending {
+                if job.isName == names, selected.count < limit {
+                    selected.append(job)
+                } else {
+                    rest.append(job)
+                }
+            }
+            pending = rest
+            let batch = selected
             sessionSent += batch.count
             activeRequests += 1
             Task { [weak self] in
@@ -419,42 +511,17 @@ final class EPGFormatter {
         updateRunning()
     }
 
-    private func send(_ batch: [(key: String, listing: EPGListing)]) async {
+    private func send(_ batch: [Job]) async {
         guard let apiKey = Self.readKey() else {
             fail(batch)
             return
         }
         let client = OpenRouterClient(apiKey: apiKey, model: model)
-        let items = batch.enumerated().map { index, entry in
-            EPGFormatterPrompt.InputItem(
-                id: String(index),
-                title: entry.listing.title,
-                description: String(entry.listing.description.prefix(EPGFormatterPrompt.maxDescriptionCharacters))
-            )
-        }
 
         do {
-            let (content, usage) = try await client.complete(
-                system: EPGFormatterPrompt.system,
-                user: EPGFormatterPrompt.userMessage(for: items),
-                schema: EPGFormatterPrompt.schema
-            )
-            sessionTokens += usage?.total ?? 0
-            let outputs = try EPGFormatterPrompt.parse(content)
-            let byId = Dictionary(outputs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-
-            var updated = results
-            var completed = 0
-            for (index, entry) in batch.enumerated() {
-                queuedKeys.remove(entry.key)
-                if let output = byId[String(index)], let programme = EPGFormatterPrompt.programme(from: output) {
-                    updated[entry.key] = programme
-                    completed += 1
-                } else {
-                    failedKeys.insert(entry.key)
-                }
-            }
-            results = updated
+            let completed = batch.first?.isName == true
+                ? try await formatNames(batch, client: client)
+                : try await formatProgrammes(batch, client: client)
             runCompleted += completed
             runFailed += batch.count - completed
             consecutiveFailures = 0
@@ -464,7 +531,7 @@ final class EPGFormatter {
             switch error {
             case .rateLimited(let retryAfter):
                 // Put the batch back and wait before the next drain.
-                for entry in batch.reversed() { pending.insert(entry, at: 0) }
+                pending.insert(contentsOf: batch, at: 0)
                 sessionSent -= batch.count
                 lastError = error.localizedDescription
                 try? await Task.sleep(for: .seconds(min(max(retryAfter ?? 5, 1), 60)))
@@ -482,16 +549,92 @@ final class EPGFormatter {
         }
     }
 
-    private func fail(_ batch: [(key: String, listing: EPGListing)]) {
-        for entry in batch {
+    /// Sends one batch of programmes and stores the results. Returns how many
+    /// came back usable; the rest are marked failed.
+    private func formatProgrammes(_ batch: [Job], client: OpenRouterClient) async throws -> Int {
+        let entries: [(key: String, listing: EPGListing)] = batch.compactMap {
+            if case .programme(let key, let listing) = $0 { return (key, listing) }
+            return nil
+        }
+        let items = entries.enumerated().map { index, entry in
+            EPGFormatterPrompt.InputItem(
+                id: String(index),
+                title: entry.listing.title,
+                description: String(entry.listing.description.prefix(EPGFormatterPrompt.maxDescriptionCharacters))
+            )
+        }
+        let (content, usage) = try await client.complete(
+            system: EPGFormatterPrompt.system,
+            user: EPGFormatterPrompt.userMessage(for: items),
+            schema: EPGFormatterPrompt.schema
+        )
+        sessionTokens += usage?.total ?? 0
+        let outputs = try EPGFormatterPrompt.parse(content)
+        let byId = Dictionary(outputs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+
+        var updated = results
+        var completed = 0
+        for (index, entry) in entries.enumerated() {
             queuedKeys.remove(entry.key)
-            failedKeys.insert(entry.key)
+            if let output = byId[String(index)], let programme = EPGFormatterPrompt.programme(from: output) {
+                updated[entry.key] = programme
+                completed += 1
+            } else {
+                failedKeys.insert(entry.key)
+            }
+        }
+        results = updated
+        programmesDirty = true
+        return completed
+    }
+
+    /// Sends one batch of names and stores the results. Returns how many came
+    /// back usable; the rest are marked failed.
+    private func formatNames(_ batch: [Job], client: OpenRouterClient) async throws -> Int {
+        let entries: [(key: String, raw: String, kind: NameKind)] = batch.compactMap {
+            if case .name(let key, let raw, let kind) = $0 { return (key, raw, kind) }
+            return nil
+        }
+        let items = entries.enumerated().map { index, entry in
+            ChannelNamePrompt.InputItem(id: String(index), kind: entry.kind, name: entry.raw)
+        }
+        let (content, usage) = try await client.complete(
+            system: ChannelNamePrompt.system,
+            user: ChannelNamePrompt.userMessage(for: items),
+            schema: ChannelNamePrompt.schema,
+            schemaName: ChannelNamePrompt.schemaName
+        )
+        sessionTokens += usage?.total ?? 0
+        let outputs = try ChannelNamePrompt.parse(content)
+        let byId = Dictionary(outputs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+
+        var updated = nameResults
+        var completed = 0
+        for (index, entry) in entries.enumerated() {
+            queuedKeys.remove(entry.key)
+            if let output = byId[String(index)],
+               let name = ChannelNamePrompt.formattedName(from: output, kind: entry.kind) {
+                updated[entry.key] = name
+                completed += 1
+            } else {
+                failedKeys.insert(entry.key)
+            }
+        }
+        nameResults = updated
+        namesDirty = true
+        return completed
+    }
+
+    private func fail(_ batch: [Job]) {
+        for job in batch {
+            queuedKeys.remove(job.key)
+            failedKeys.insert(job.key)
         }
         runFailed += batch.count
     }
 
     private func recordFailure(_ message: String) {
-        logger.error("EPG formatting failed: \(message, privacy: .public)")
+        logger.error("AI formatting failed: \(message, privacy: .public)")
         lastError = message
         consecutiveFailures += 1
         if consecutiveFailures >= 3 {
@@ -500,6 +643,7 @@ final class EPGFormatter {
     }
 
     private func pause(_ message: String) {
+        logger.error("AI formatting paused: \(message, privacy: .public)")
         isPaused = true
         lastError = message
         cancelQueue(countAsFailed: true)
@@ -513,14 +657,18 @@ final class EPGFormatter {
         failedKeys.removeAll()
     }
 
-    /// Drops queued work. Counted as failed only when an error caused it, not
-    /// when the user switched the feature off.
-    private func cancelQueue(countAsFailed: Bool = false) {
-        flushTask?.cancel()
-        flushTask = nil
-        if countAsFailed { runFailed += pending.count } else { runTotal -= pending.count }
-        for entry in pending { queuedKeys.remove(entry.key) }
-        pending.removeAll()
+    /// Drops queued work (all of it, or the jobs matching `shouldDrop`).
+    /// Counted as failed only when an error caused it, not when the user
+    /// switched something off.
+    private func cancelQueue(countAsFailed: Bool = false, where shouldDrop: (Job) -> Bool = { _ in true }) {
+        let dropped = pending.filter(shouldDrop)
+        pending.removeAll(where: shouldDrop)
+        if pending.isEmpty {
+            flushTask?.cancel()
+            flushTask = nil
+        }
+        if countAsFailed { runFailed += dropped.count } else { runTotal -= dropped.count }
+        for job in dropped { queuedKeys.remove(job.key) }
         updateRunning()
     }
 
@@ -531,21 +679,24 @@ final class EPGFormatter {
 
     // MARK: - Disk cache
 
-    private struct CacheFile: Codable {
+    private struct CacheFile<Entry: Codable>: Codable {
         var version: String
-        var entries: [String: FormattedProgramme]
+        var entries: [String: Entry]
     }
 
-    private static var cacheURL: URL? {
+    private static func cacheURL(_ fileName: String) -> URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("EPGFormatCache.json")
+            .appendingPathComponent(fileName)
     }
 
-    private static func loadCache() -> [String: FormattedProgramme] {
-        guard let url = cacheURL,
+    private static var programmeCacheURL: URL? { cacheURL("EPGFormatCache.json") }
+    private static var nameCacheURL: URL? { cacheURL("NameFormatCache.json") }
+
+    private static func loadCache<Entry: Codable>(_ url: URL?, version: String) -> [String: Entry] {
+        guard let url,
               let data = try? Data(contentsOf: url),
-              let file = try? JSONDecoder().decode(CacheFile.self, from: data),
-              file.version == EPGFormatterPrompt.version
+              let file = try? JSONDecoder().decode(CacheFile<Entry>.self, from: data),
+              file.version == version
         else { return [:] }
         return file.entries
     }
@@ -555,18 +706,38 @@ final class EPGFormatter {
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled, let self else { return }
-            self.trimCacheIfNeeded()
-            let file = CacheFile(version: EPGFormatterPrompt.version, entries: self.results)
-            guard let url = Self.cacheURL, let data = try? JSONEncoder().encode(file) else { return }
-            // Caches can be purged by tvOS at any time; losing it only costs a re-format.
-            try? data.write(to: url, options: .atomic)
+            // Caches can be purged by tvOS at any time; losing them only costs a re-format.
+            if self.programmesDirty {
+                self.programmesDirty = false
+                if self.results.count > Self.maxCachedProgrammes {
+                    self.results = Self.trimmed(self.results, to: Self.maxCachedProgrammes, savedAt: \.savedAt)
+                }
+                Self.write(CacheFile(version: EPGFormatterPrompt.version, entries: self.results), to: Self.programmeCacheURL)
+            }
+            if self.namesDirty {
+                self.namesDirty = false
+                if self.nameResults.count > Self.maxCachedNames {
+                    self.nameResults = Self.trimmed(self.nameResults, to: Self.maxCachedNames, savedAt: \.savedAt)
+                }
+                Self.write(CacheFile(version: ChannelNamePrompt.version, entries: self.nameResults), to: Self.nameCacheURL)
+            }
         }
     }
 
-    private func trimCacheIfNeeded() {
-        guard results.count > Self.maxCachedEntries else { return }
-        let keep = results.sorted { $0.value.savedAt > $1.value.savedAt }.prefix(Self.maxCachedEntries * 4 / 5)
-        results = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+    private static func write<Entry: Codable>(_ file: CacheFile<Entry>, to url: URL?) {
+        guard let url, let data = try? JSONEncoder().encode(file) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    /// Keeps the newest 80% once `limit` is exceeded, so trimming is rare.
+    private static func trimmed<Entry>(
+        _ entries: [String: Entry],
+        to limit: Int,
+        savedAt: KeyPath<Entry, Date>
+    ) -> [String: Entry] {
+        guard entries.count > limit else { return entries }
+        let keep = entries.sorted { $0.value[keyPath: savedAt] > $1.value[keyPath: savedAt] }.prefix(limit * 4 / 5)
+        return Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
     }
 
     // MARK: - Keychain
@@ -581,4 +752,22 @@ final class EPGFormatter {
     private static func hint(for key: String) -> String {
         String(key.suffix(4))
     }
+
+    #if targetEnvironment(simulator)
+    /// The tvOS Simulator can't paste into a text field (tvOS has no
+    /// pasteboard), so `scripts/sim-openrouter-key.sh` relaunches the app with
+    /// the key in `OPENROUTER_API_KEY`, which is stored here. Simulator builds
+    /// only: on an Apple TV nothing outside the app sets its environment.
+    private static func importLaunchKey(from environment: [String: String]) {
+        guard let raw = environment[Keys.launchEnvironmentKey] else { return }
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, key != readKey() else { return }
+        do {
+            try KeychainHelper.save(Data(key.utf8), service: Keys.keychainService, account: Keys.keychainAccount)
+            logger.info("Stored the OpenRouter key from the launch environment")
+        } catch {
+            logger.error("Couldn't store the OpenRouter key from the launch environment: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+    #endif
 }

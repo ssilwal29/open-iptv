@@ -2,8 +2,8 @@ import SwiftUI
 
 // MARK: - Progress pill
 
-/// Compact, non-focusable "Formatting guide · 18 of 40" pill shown while the
-/// AI formatter is working. Renders nothing when idle.
+/// Compact, non-focusable "Tidying up with AI · 18 of 40" pill shown while the
+/// AI formatter is working on guide entries or names. Renders nothing when idle.
 struct EPGFormattingStatus: View {
     private var formatter: EPGFormatter { .shared }
 
@@ -16,7 +16,7 @@ struct EPGFormattingStatus: View {
                         .foregroundStyle(Color.accentColor)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
-                            Text("Formatting guide")
+                            Text("Tidying up with AI")
                                 .font(.caption.weight(.semibold))
                             Text("\(min(formatter.runCompleted + formatter.runFailed, formatter.runTotal)) of \(formatter.runTotal)")
                                 .font(.caption)
@@ -57,6 +57,7 @@ struct FormattedBadge: View {
 struct OpenRouterKeySheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var key = ""
+    @State private var saveError: String?
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
@@ -67,6 +68,10 @@ struct OpenRouterKeySheet: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            Label(entryTip, systemImage: "keyboard")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             SecureField("sk-or-…", text: $key)
                 .textContentType(.password)
@@ -74,6 +79,13 @@ struct OpenRouterKeySheet: View {
                 .textInputAutocapitalization(.never)
                 .focused($fieldFocused)
                 .onSubmit(save)
+
+            if let saveError {
+                Label(saveError, systemImage: "xmark.octagon.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             HStack(spacing: 24) {
                 Button("Save", action: save)
@@ -89,11 +101,24 @@ struct OpenRouterKeySheet: View {
         .onExitCommand { dismiss() }
     }
 
+    /// How to get a long key in without typing it on the on-screen keyboard.
+    private var entryTip: String {
+        #if targetEnvironment(simulator)
+        String(localized: "The Simulator can't paste here. Run ./scripts/sim-openrouter-key.sh on your Mac to hand the key to the app.")
+        #else
+        String(localized: "Tip: use the keyboard notification on your iPhone to paste the key instead of typing it.")
+        #endif
+    }
+
     private func save() {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        EPGFormatter.shared.setAPIKey(trimmed)
-        dismiss()
+        do {
+            try EPGFormatter.shared.setAPIKey(trimmed)
+            dismiss()
+        } catch {
+            saveError = error.localizedDescription
+        }
     }
 }
 

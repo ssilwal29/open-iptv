@@ -93,26 +93,14 @@ struct MovieDetailView: View {
     /// Resolve the stream URL on-press (spinner in the Play button), then present
     /// the player straight away — no intermediate "Preparing stream…" surface.
     private func startPlayback(fromBeginning: Bool) {
-        guard !isResolvingPlay,
-              let repository,
-              let raw = repository.movieStreamURL(
-                  streamId: movie.streamId,
-                  containerExtension: movie.containerExtension
-              )
-        else { return }
+        guard !isResolvingPlay, let repository else { return }
         isResolvingPlay = true
         Task {
-            let resolved = await StreamURLResolver.shared.resolve(raw)
-            playback = ResolvedPlayback(
-                url: resolved,
-                title: movie.name,
-                progressKey: .movie(profileId: activeProfileId, streamId: movie.streamId),
-                startFromBeginning: fromBeginning,
-                metadata: PlaybackMetadata(
-                    title: movie.name,
-                    description: movie.detail?.plot,
-                    artworkURL: movie.streamIconURL
-                )
+            playback = await MoviePlayback.resolve(
+                movie: movie,
+                profileId: activeProfileId,
+                repository: repository,
+                fromBeginning: fromBeginning
             )
             isResolvingPlay = false
         }

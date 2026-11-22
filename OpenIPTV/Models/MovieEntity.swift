@@ -21,7 +21,7 @@ final class MovieEntity {
     var category: CategoryEntity?
     @Relationship(deleteRule: .cascade, inverse: \MovieDetailEntity.movie) var detail: MovieDetailEntity?
 
-    var streamIconURL: URL? { streamIcon.secureURL }
+    var streamIconURL: URL? { URL(string: streamIcon) }
 
     init(
         streamId: Int,

@@ -399,12 +399,16 @@ private struct CategoryRow: View {
                 .frame(width: 28)
             
             Button(action: onSelect) {
-                Text(category.name.uppercased())
-                    .font(.body)
-                    .fontWeight(isSelected ? .semibold : .regular)
-                    .foregroundStyle(Color.textPrimary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 10) {
+                    Text(shown.listLabel)
+                        .font(.body)
+                        .fontWeight(isSelected ? .semibold : .regular)
+                        .foregroundStyle(Color.textPrimary)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    ChipRow(chips: [shown.region].compactMap { $0 } + shown.badges)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.borderless)
             .focused($isFocused)
@@ -415,6 +419,16 @@ private struct CategoryRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(rowBackground)
         .clipShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+        .task(id: category.name) {
+            // Short delay so rows flicked past while scrolling never send.
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            EPGFormatter.shared.requestNames([category.name], kind: .category)
+        }
+    }
+
+    private var shown: NameDisplay {
+        EPGFormatter.shared.displayName(category.name, kind: .category)
     }
 
     @ViewBuilder
@@ -566,6 +580,12 @@ private struct ChannelListPane: View {
         isFavorites ? "Favorites" : "Channels"
     }
 
+    /// The category's region ("FR" for "FR| FRANCE 4K"), so rows don't repeat
+    /// it. Nil for Favorites, which mixes regions.
+    private var listRegion: String? {
+        category.flatMap { EPGFormatter.shared.displayName($0.name, kind: .category).region }
+    }
+
     private var subtitleText: String {
         if isFavorites {
             let count = categoryChannelsForProfile.count
@@ -575,7 +595,8 @@ private struct ChannelListPane: View {
         }
         guard let category else { return "Pick a category" }
         let channelCount = categoryChannelsForProfile.count
-        return "\(channelCount) \(channelCount == 1 ? "channel" : "channels") found in \(category.name.uppercased())"
+        let name = EPGFormatter.shared.displayName(category.name, kind: .category).listLabel
+        return "\(channelCount) \(channelCount == 1 ? "channel" : "channels") found in \(name)"
     }
 
     private var searchField: some View {
@@ -622,6 +643,7 @@ private struct ChannelListPane: View {
                             channel: channel,
                             isPreviewed: selectedChannel?.streamId == channel.streamId,
                             isFavorite: favoriteIds.contains(channel.streamId),
+                            listRegion: listRegion,
                             onSelect: { onSelect(channel) }
                         )
                     }
@@ -652,6 +674,9 @@ private struct ChannelRow: View {
     let channel: LiveEntity
     let isPreviewed: Bool
     let isFavorite: Bool
+    /// Region shared by the whole list; a channel's own region chip is shown
+    /// only when it differs.
+    let listRegion: String?
     let onSelect: () -> Void
     @State private var isAnimating = false
     /// Programme on air now, from the guide (nil until loaded / no guide).
@@ -661,7 +686,66 @@ private struct ChannelRow: View {
 
     @FocusState private var isFocused: Bool
 
+    private var shown: NameDisplay {
+        EPGFormatter.shared.displayName(channel.name, kind: .channel)
+    }
+
+    private var chips: [String] {
+        let region = shown.region.flatMap { $0 == listRegion ? nil : $0 }
+        return [region].compactMap { $0 } + shown.badges
+    }
+
     var body: some View {
+        Group {
+            if shown.isSeparator {
+                separatorContent
+            } else {
+                channelContent
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, shown.isSeparator ? 6 : 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(rowBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+        .task(id: channel.streamId) {
+            nowListing = nil
+            // Short delay so rows flicked past while scrolling never fetch.
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            EPGFormatter.shared.requestNames([channel.name], kind: .channel)
+            guard channel.hasGuide, let repository else { return }
+            let upcoming = await EPGCache.shared.upcoming(streamId: channel.streamId, repository: repository)
+            guard !Task.isCancelled else { return }
+            nowListing = upcoming.first { $0.isAiring() }
+            if let nowListing {
+                EPGFormatter.shared.request([nowListing])
+            }
+        }
+    }
+
+    /// A provider's divider entry ("##### FRANCE 4K #####") drawn as a section
+    /// label. Still a button: it's a stream in the playlist, and the AI could
+    /// be wrong about it.
+    private var separatorContent: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 14) {
+                Rectangle().fill(Color.hairline).frame(width: 24, height: 1)
+                Text(shown.name.uppercased())
+                    .font(.caption2.bold())
+                    .tracking(1.2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Rectangle().fill(Color.hairline).frame(height: 1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.borderless)
+        .focused($isFocused)
+        .animation(.smooth(duration: 0.18), value: isFocused)
+    }
+
+    private var channelContent: some View {
         HStack(spacing: 16) {
             LazyImage(url: channel.streamIconURL) { state in
                 if let image = state.image {
@@ -679,11 +763,13 @@ private struct ChannelRow: View {
             Button(action: onSelect) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
-                        Text(channel.name.uppercased())
+                        Text(shown.listLabel)
                             .font(.caption)
                             .foregroundStyle(Color.textPrimary)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                            .layoutPriority(1)
+                        ChipRow(chips: chips)
                         if isFavorite {
                             Image(systemName: "star.fill")
                                 .font(.caption2)
@@ -723,34 +809,21 @@ private struct ChannelRow: View {
 
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(rowBackground)
-        .clipShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
-        .task(id: channel.streamId) {
-            nowListing = nil
-            guard channel.hasGuide, let repository else { return }
-            // Short delay so rows flicked past while scrolling never fetch.
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
-            let upcoming = await EPGCache.shared.upcoming(streamId: channel.streamId, repository: repository)
-            guard !Task.isCancelled else { return }
-            nowListing = upcoming.first { $0.isAiring() }
-            if let nowListing {
-                EPGFormatter.shared.request([nowListing])
-            }
-        }
     }
 
     /// "Channel 12 · Evening News" once the guide has loaded (AI-formatted
-    /// title when available).
+    /// title when available); without a guide, an event feed's event from its
+    /// cleaned-up name.
     private var secondaryText: String {
-        if let nowListing {
-            let title = EPGFormatter.shared.display(for: nowListing).title
-            if !title.isEmpty { return "Channel \(channel.num)  ·  \(title)" }
+        var parts = ["Channel \(channel.num)"]
+        let title = nowListing.map { EPGFormatter.shared.display(for: $0).title } ?? ""
+        if !title.isEmpty {
+            parts.append(title)
+        } else {
+            if shown.isOffAir { parts.append(String(localized: "No event right now")) }
+            if let detail = shown.detail { parts.append(detail) }
         }
-        return "Channel \(channel.num)"
+        return parts.joined(separator: "  ·  ")
     }
 
     @ViewBuilder
@@ -847,8 +920,13 @@ private struct PreviewPane: View {
         .background(Color.red, in: Capsule())
     }
 
+    /// The stream's quality when the cleaned-up name states it, else just the
+    /// transport (live previews are always HLS).
     private var qualityBadge: some View {
-        Text("HD  ·  HLS")
+        let quality = viewModel.selectedChannel.flatMap {
+            EPGFormatter.shared.displayName($0.name, kind: .channel).badges.first { ChannelNamePrompt.qualities.contains($0) }
+        }
+        return Text(verbatim: [quality, "HLS"].compactMap { $0 }.joined(separator: "  ·  "))
             .font(.caption.bold())
             .foregroundStyle(.white)
             .padding(.horizontal, 12)
@@ -859,9 +937,11 @@ private struct PreviewPane: View {
     @ViewBuilder
     private var infoCard: some View {
         if let channel = viewModel.selectedChannel {
+            let shown = EPGFormatter.shared.displayName(channel.name, kind: .channel)
             LivePanel(
-                title: channel.name.capitalized,
-                subtitle: "Channel \(channel.num)"
+                title: shown.isFormatted ? shown.name : channel.name.capitalized,
+                subtitle: (["Channel \(channel.num)", shown.region].compactMap { $0 } + shown.badges)
+                    .joined(separator: "  ·  ")
             ) {
                 GuideSummary(
                     guide: viewModel.guide,
@@ -1039,16 +1119,24 @@ private struct GuideSummary: View {
 struct GuideChips: View {
     let display: EPGDisplay
 
-    private var chips: [String] {
-        ([display.episode, display.genre].compactMap { $0 } + display.tags)
+    var body: some View {
+        ChipRow(chips: [display.episode, display.genre].compactMap { $0 } + display.tags)
     }
+}
+
+/// Small capsule labels (AI-derived episode, genre, quality, region…).
+/// Renders nothing when empty.
+struct ChipRow: View {
+    let chips: [String]
 
     var body: some View {
         if !chips.isEmpty {
             HStack(spacing: 8) {
-                ForEach(chips, id: \.self) { chip in
-                    Text(chip)
+                ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
+                    Text(verbatim: chip)
                         .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                        .fixedSize()
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(Color.accentColor.opacity(0.18), in: Capsule())

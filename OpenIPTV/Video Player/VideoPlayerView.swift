@@ -32,21 +32,41 @@ struct VideoPlayerView: View {
     var onPlayedToEnd: (() -> Void)? = nil
 
     @Environment(\.modelContext) private var modelContext
-    @State var status: VideoStatus = .stopped
-    @State var errorString = ""
+    @State private var status: VideoStatus = .stopped
+    @State private var errorString = ""
 
-    // Last reported playback position, kept in a plain reference so the 5s
-    // tick can stash it without invalidating the view. Used for a final save
-    // on dismiss (captures the seconds since the last periodic save).
-    @State private var tracker = PlaybackTracker()
+    /// Resume point, progress saves, screensaver and Top Shelf, shared with
+    /// `VLCPlayerView`.
+    @State private var session: PlaybackSession
+
+    init(
+        url: URL,
+        title: String,
+        useNativeLoading: Bool = true,
+        isLive: Bool = false,
+        progressKey: PlaybackKey? = nil,
+        startFromBeginning: Bool = false,
+        metadata: PlaybackMetadata? = nil,
+        transportActions: [PlayerTransportAction] = [],
+        onPlayedToEnd: (() -> Void)? = nil
+    ) {
+        self.url = url
+        self.title = title
+        self.useNativeLoading = useNativeLoading
+        self.isLive = isLive
+        self.progressKey = progressKey
+        self.startFromBeginning = startFromBeginning
+        self.metadata = metadata
+        self.transportActions = transportActions
+        self.onPlayedToEnd = onPlayedToEnd
+        _session = State(initialValue: PlaybackSession(progressKey: progressKey, startFromBeginning: startFromBeginning))
+    }
 
     var body: some View {
         // Resolved synchronously here so the player's coordinator captures the
         // resume point at creation (it can't pick up a later async change). The
         // fetch is a cheap keyed lookup and this runs only a handful of times.
-        let resume = startFromBeginning
-            ? nil
-            : progressKey.flatMap { PlaybackProgressStore.resumePosition(for: $0, in: modelContext) }
+        let resume = session.resumePosition(in: modelContext)
 
         ZStack {
             OpenIPTVPlayer(
@@ -58,13 +78,9 @@ struct VideoPlayerView: View {
                 metadata: metadata ?? PlaybackMetadata(title: title),
                 transportActions: transportActions,
                 onPlayedToEnd: onPlayedToEnd,
-                onProgress: progressKey == nil ? nil : { position, duration in
-                    tracker.lastPosition = position
-                    tracker.lastDuration = duration
-                    if let key = progressKey {
-                        PlaybackProgressStore.record(key, position: position, duration: duration, in: modelContext)
-                    }
-                }
+                onProgress: session.tracksProgress ? { position, duration in
+                    session.record(position: position, duration: duration, in: modelContext)
+                } : nil
             )
             .ignoresSafeArea()
             .onAppear {
@@ -72,18 +88,11 @@ struct VideoPlayerView: View {
                 // the screensaver while `timeControlStatus == .playing`,
                 // and live HLS frequently dips into `.waitingToPlayAtSpecifiedRate`
                 // on buffer jitter — those gaps add up and the screensaver fires.
-                IdleTimerGuard.acquire()
+                session.begin()
             }
             .onDisappear {
                 self.status = .stopped
-                IdleTimerGuard.release()
-                // Final save so we don't lose the seconds since the last tick.
-                if let key = progressKey, tracker.lastPosition > 0 {
-                    PlaybackProgressStore.record(key, position: tracker.lastPosition, duration: tracker.lastDuration, in: modelContext)
-                }
-                if let key = progressKey {
-                    TopShelfPublisher.publish(profileId: key.profileId, in: modelContext)
-                }
+                session.end(in: modelContext)
             }
 
             if !errorString.isEmpty {
@@ -115,14 +124,6 @@ enum VideoStatus: Equatable, Hashable {
     case playing
     case failed(String)
     case stopped
-}
-
-/// Holds the latest reported playback position outside SwiftUI state so the 5s
-/// progress tick doesn't invalidate the view. Read once on dismiss for a final
-/// resume-point save.
-private final class PlaybackTracker {
-    var lastPosition: Double = 0
-    var lastDuration: Double = 0
 }
 
 /// Info-panel metadata for the current item.
@@ -161,12 +162,15 @@ struct ResolvedPlayback: Identifiable {
     var progressKey: PlaybackKey? = nil
     var startFromBeginning: Bool = false
     var isLive: Bool = false
+    /// AVPlayer or VLC, from the title's container (see `PlaybackEngine`).
+    var engine: PlaybackEngine = .native
     var metadata: PlaybackMetadata? = nil
     var upNext: UpNext? = nil
 }
 
 /// Full-screen playback for a `ResolvedPlayback`, used by every
-/// `.fullScreenCover(item:)` that plays VOD. When the item ends and has an
+/// `.fullScreenCover(item:)` that plays VOD. `engine` picks AVPlayer
+/// (`VideoPlayerView`) or VLC (`VLCPlayerView`). When the item ends and has an
 /// `upNext`, the player is swapped for a SwiftUI "Up Next" screen — a plain
 /// SwiftUI surface rather than an overlay on `AVPlayerViewController`, because
 /// the player view controller would otherwise keep tvOS focus and the
@@ -192,20 +196,38 @@ struct PlaybackScreen: View {
                     onCancel: { dismiss() }
                 )
             } else {
-                VideoPlayerView(
-                    url: current.url,
-                    title: current.title,
-                    isLive: current.isLive,
-                    progressKey: current.progressKey,
-                    startFromBeginning: current.startFromBeginning,
-                    metadata: current.metadata,
-                    onPlayedToEnd: current.upNext == nil ? nil : {
-                        pendingNext = current.upNext
-                    }
-                )
-                // New identity per item so the AVPlayer + coordinator are rebuilt.
-                .id(current.id)
+                player
+                    // New identity per item so the player and its session are rebuilt.
+                    .id(current.id)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var player: some View {
+        let onPlayedToEnd: (() -> Void)? = current.upNext == nil ? nil : {
+            pendingNext = current.upNext
+        }
+        switch current.engine {
+        case .native:
+            VideoPlayerView(
+                url: current.url,
+                title: current.title,
+                isLive: current.isLive,
+                progressKey: current.progressKey,
+                startFromBeginning: current.startFromBeginning,
+                metadata: current.metadata,
+                onPlayedToEnd: onPlayedToEnd
+            )
+        case .vlc:
+            VLCPlayerView(
+                url: current.url,
+                title: current.title,
+                progressKey: current.progressKey,
+                startFromBeginning: current.startFromBeginning,
+                metadata: current.metadata,
+                onPlayedToEnd: onPlayedToEnd
+            )
         }
     }
 

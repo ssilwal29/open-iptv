@@ -23,12 +23,17 @@ solid base. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Movies, TV Series (seasons + episodes), and Live TV**
 - **Live TV guide** — what's on now and next for each channel, with progress
 - **Catch-up** — replay archived programmes on channels your provider records
-- **AI guide clean-up (optional)** — bring your own OpenRouter key to tidy messy
-  programme titles, pull out episode numbers and genres, and shorten descriptions
-  (default model `google/gemini-3.8-flash`; only guide text is sent)
+- **AI clean-up (optional)** — bring your own OpenRouter key to tidy messy
+  programme titles, pull out episode numbers and genres, shorten descriptions, and
+  clean up channel and category names (`FR| TF1 4K` → **TF1** with a 4K badge)
+  (default model `google/gemini-3.8-flash`; only guide text and names are sent).
+  In the Simulator, which can't paste, `./scripts/sim-openrouter-key.sh` hands the
+  key to the app
 - **Favorite channels** — pinned at the top of the Live TV sidebar
 - **Channel switching** — Previous/Next Channel from the full-screen player
 - **Up Next** — the next episode starts automatically (with a countdown you can cancel)
+- **Plays MKV, MPEG-TS, AVI and more** — MP4 and HLS use Apple's native player;
+  formats it can't open play through VLCKit, with audio and subtitle track selection
 - **Search** across movies, series and live channels
 - **Continue Watching** — resume movies and episodes where you left off, also on the
   Apple TV **Top Shelf**
@@ -51,14 +56,22 @@ solid base. See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Getting started
 
 1. Clone the repo
-2. Open `OpenIPTV.xcodeproj` in Xcode
-3. Select an Apple TV simulator or device
-4. Build + run (`⌘R`)
-5. On first launch, enter your Xtream server URL (e.g. `example.com`), username,
+2. Run `./scripts/fetch-vlckit.sh` (downloads VLCKit, see below)
+3. Open `OpenIPTV.xcodeproj` in Xcode
+4. Select an Apple TV simulator or device
+5. Build + run (`⌘R`)
+6. On first launch, enter your Xtream server URL (e.g. `example.com`), username,
    and password
 
-The one dependency ([Nuke](https://github.com/kean/Nuke), for image loading) is
-resolved automatically by Swift Package Manager — no extra setup.
+Two dependencies:
+
+- [Nuke](https://github.com/kean/Nuke), for image loading, is resolved
+  automatically by Swift Package Manager.
+- [TVVLCKit](https://code.videolan.org/videolan/VLCKit) 3.7.4, VideoLAN's official
+  binary, plays the containers AVPlayer can't open. It's ~600 MB unpacked, so it
+  isn't committed: `scripts/fetch-vlckit.sh` downloads it into `Vendor/TVVLCKit`
+  (git-ignored) and checks its SHA-256. Run it again when the pin in the script
+  changes. Without it the build fails with a missing `TVVLCKit.xcframework`.
 
 **Running on a real Apple TV:** pick your own team under *Signing & Capabilities* for
 the `OpenIPTV` and `OpenIPTVTopShelf` targets. Both use the App Group
@@ -113,7 +126,7 @@ OpenIPTV/
 ├─ ViewModels/        # @Observable @MainActor view models
 ├─ Services/          # IPTVRepository + XtreamAPIService + PlaylistSyncService
 ├─ Support/           # PersistenceController, Keychain, ModelContext extensions
-├─ Video Player/      # AVPlayerViewController bridge + self-signed stream loader
+├─ Video Player/      # AVPlayer and VLCKit players, playback requests, stream loader
 └─ *.swift            # Top-level views + shared design tokens (GlassStyle.swift)
 ```
 
@@ -125,3 +138,9 @@ Pull requests welcome — this repo exists to be extended. See
 ## License
 
 [MIT](LICENSE)
+
+The app links TVVLCKit, which is licensed under the
+[LGPL 2.1](https://code.videolan.org/videolan/VLCKit/-/blob/master/COPYING). It is
+embedded as a separate dynamic framework (`Frameworks/TVVLCKit.framework`), so it
+can be replaced with another build of the same version. Its license text is
+downloaded with it to `Vendor/TVVLCKit/COPYING.txt`.

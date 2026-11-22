@@ -1,6 +1,14 @@
 import Foundation
 import SwiftData
 
+extension Notification.Name {
+    /// Posted by `saveProfile` with the profile id as `object`. The password
+    /// lives in the Keychain, which SwiftUI can't observe, so a password-only
+    /// edit is invisible to `@Query`. `RootView` listens and rebuilds the
+    /// repository.
+    static let profileCredentialsDidChange = Notification.Name("io.OpenIPTV.profileCredentialsDidChange")
+}
+
 extension ModelContext {
     @MainActor
     func loadAllProfiles() -> [Profile] {
@@ -43,9 +51,10 @@ extension ModelContext {
         let resolvedName = trimmedName.isEmpty ? account.info.username : trimmedName
 
         if let id = profileId, let existing = loadProfile(id: id) {
+            // Store the password first: if Keychain refuses, nothing changes.
+            try existing.setPassword(account.info.password)
             existing.username = account.info.username
             existing.name = resolvedName
-            existing.setPassword(account.info.password)
             existing.status = account.info.status
             existing.maxConnections = account.info.maxConnections
             existing.createdAt = account.info.createdAt
@@ -61,6 +70,7 @@ extension ModelContext {
                 existing.serverURL = serverURL
             }
             try save()
+            NotificationCenter.default.post(name: .profileCredentialsDidChange, object: existing.id)
             return existing
         } else {
             let profile = Profile(
@@ -77,8 +87,10 @@ extension ModelContext {
                 serverHttpsPort: account.serverInfo.httpsPort,
                 serverProtocol: account.serverInfo.serverProtocol
             )
+            // Keychain first (the item is keyed by the new `profile.id`), so a
+            // failure never inserts a profile that has no password.
+            try profile.setPassword(account.info.password)
             insert(profile)
-            profile.setPassword(account.info.password)
             try save()
             return profile
         }

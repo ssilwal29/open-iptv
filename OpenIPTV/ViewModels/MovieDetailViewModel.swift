@@ -82,6 +82,6 @@ final class MovieDetailViewModel {
         director = detail.director
         duration = detail.duration
         rating = detail.rating
-        backdropURL = detail.backdrop.secureURL
+        backdropURL = URL(string: detail.backdrop)
     }
 }

@@ -100,7 +100,8 @@ extension Profile {
 
     /// Returns the password from Keychain. If Keychain has no entry but the
     /// legacy SwiftData `password` field is non-empty, migrates it into
-    /// Keychain and clears the field on the way out.
+    /// Keychain, clearing the field only once Keychain holds it, so a failed
+    /// save can't lose the password. Empty means no password is stored.
     func resolvedPassword() -> String {
         if let data = KeychainHelper.read(service: KeychainConstants.service, account: id),
            let value = String(data: data, encoding: .utf8),
@@ -109,16 +110,20 @@ extension Profile {
         }
         if !password.isEmpty {
             let legacy = password
-            try? KeychainHelper.save(Data(legacy.utf8), service: KeychainConstants.service, account: id)
-            password = ""
+            if (try? KeychainHelper.save(Data(legacy.utf8), service: KeychainConstants.service, account: id)) != nil {
+                password = ""
+            }
             return legacy
         }
         return ""
     }
 
-    /// Persists the password into Keychain and clears the legacy SwiftData field.
-    func setPassword(_ newValue: String) {
-        try? KeychainHelper.save(Data(newValue.utf8), service: KeychainConstants.service, account: id)
+    /// Persists the password into Keychain and clears the legacy SwiftData
+    /// field. Throws (leaving the profile untouched) if Keychain refuses, e.g.
+    /// `errSecMissingEntitlement` in an unsigned build. Callers must surface
+    /// that rather than save a profile whose password is gone.
+    func setPassword(_ newValue: String) throws {
+        try KeychainHelper.save(Data(newValue.utf8), service: KeychainConstants.service, account: id)
         password = ""
     }
 

@@ -2,7 +2,7 @@ import Foundation
 
 /// Minimal OpenRouter chat-completions client (OpenAI-compatible API).
 ///
-/// Used only by `EPGFormatter` to tidy up guide text. Separate from
+/// Used only by `EPGFormatter` to tidy up guide text and channel names. Separate from
 /// `IPTVRepository`, which is the Xtream network layer. Only the request body
 /// you pass is sent — callers must never include account details or stream
 /// URLs.
@@ -65,25 +65,46 @@ struct OpenRouterClient: Sendable {
     }
 
     /// Sends one chat completion. When `schema` is given, requests strict JSON
-    /// output; if the provider rejects structured output (HTTP 400), retries
-    /// once without it and relies on the prompt.
+    /// output under `schemaName`; if the provider rejects structured output
+    /// (HTTP 400), retries once without it and relies on the prompt.
     func complete(
         system: String,
         user: String,
         schema: [String: Any]?,
+        schemaName: String = "epg_cleanup",
         maxTokens: Int = 4000
     ) async throws -> (content: String, usage: Usage?) {
         do {
-            return try await send(system: system, user: user, schema: schema, maxTokens: maxTokens)
+            return try await send(system: system, user: user, schema: schema, schemaName: schemaName, maxTokens: maxTokens)
         } catch ClientError.http(let status, _) where status == 400 && schema != nil {
-            return try await send(system: system, user: user, schema: nil, maxTokens: maxTokens)
+            return try await send(system: system, user: user, schema: nil, schemaName: schemaName, maxTokens: maxTokens)
         }
+    }
+
+    /// The JSON value in a model reply: strips a Markdown code fence and any
+    /// prose around the outermost object or array. Models asked for JSON
+    /// without a schema (the 400 retry) often wrap it like that.
+    static func jsonPayload(from content: String) -> Data {
+        var text = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("```") {
+            text = text
+                .replacingOccurrences(of: "```json", with: "")
+                .replacingOccurrences(of: "```", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let start = text.firstIndex(where: { $0 == "{" || $0 == "[" }),
+           let end = text.lastIndex(where: { $0 == "}" || $0 == "]" }),
+           start < end {
+            text = String(text[start...end])
+        }
+        return Data(text.utf8)
     }
 
     private func send(
         system: String,
         user: String,
         schema: [String: Any]?,
+        schemaName: String,
         maxTokens: Int
     ) async throws -> (content: String, usage: Usage?) {
         var body: [String: Any] = [
@@ -98,7 +119,7 @@ struct OpenRouterClient: Sendable {
         if let schema {
             body["response_format"] = [
                 "type": "json_schema",
-                "json_schema": ["name": "epg_cleanup", "strict": true, "schema": schema]
+                "json_schema": ["name": schemaName, "strict": true, "schema": schema]
             ]
         }
 

@@ -37,12 +37,13 @@ struct LiveFullscreenPlayer: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let channel, let url = repository?.liveStreamURL(streamId: channel.streamId) {
+                let name = Self.displayName(channel)
                 VideoPlayerView(
                     url: url,
-                    title: channel.name,
+                    title: name,
                     isLive: true,
                     metadata: PlaybackMetadata(
-                        title: channel.name,
+                        title: name,
                         subtitle: programme.map { EPGFormatter.shared.display(for: $0).title } ?? "Channel \(channel.num)",
                         description: programme.map { EPGFormatter.shared.display(for: $0).summary },
                         artworkURL: channel.streamIconURL
@@ -71,15 +72,20 @@ struct LiveFullscreenPlayer: View {
         return [
             PlayerTransportAction(
                 id: "channel.previous",
-                title: "Previous: \(previous.name)",
+                title: "Previous: \(Self.displayName(previous))",
                 systemImage: "chevron.down"
             ) { index = (index - 1 + count) % count },
             PlayerTransportAction(
                 id: "channel.next",
-                title: "Next: \(next.name)",
+                title: "Next: \(Self.displayName(next))",
                 systemImage: "chevron.up"
             ) { index = (index + 1) % count }
         ]
+    }
+
+    /// AI-cleaned channel name when available, the provider's otherwise.
+    private static func displayName(_ channel: LiveEntity) -> String {
+        EPGFormatter.shared.displayName(channel.name, kind: .channel).name
     }
 }
 
@@ -100,6 +106,10 @@ struct CatchupView: View {
     private struct Day: Identifiable {
         let id: Date
         let listings: [EPGListing]
+    }
+
+    private var channelName: String {
+        EPGFormatter.shared.displayName(channel.name, kind: .channel).name
     }
 
     private var days: [Day] {
@@ -127,7 +137,7 @@ struct CatchupView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Catch-up")
                             .font(.displayTitle)
-                        Text(channel.name)
+                        Text(channelName)
                             .font(.heroSubtitle)
                             .foregroundStyle(.secondary)
                     }
@@ -204,7 +214,7 @@ struct CatchupView: View {
             title: shown.title,
             metadata: PlaybackMetadata(
                 title: shown.title,
-                subtitle: "\(channel.name) · \(EPGFormat.timeRange(listing))",
+                subtitle: "\(channelName) · \(EPGFormat.timeRange(listing))",
                 description: shown.summary,
                 artworkURL: channel.streamIconURL
             )

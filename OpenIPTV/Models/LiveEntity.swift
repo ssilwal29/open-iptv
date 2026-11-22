@@ -20,7 +20,7 @@ final class LiveEntity {
     var profile: Profile?
     var category: CategoryEntity?
 
-    var streamIconURL: URL? { streamIcon.secureURL }
+    var streamIconURL: URL? { URL(string: streamIcon) }
 
     /// Xtream sends `is_adult` as "1"/"0".
     var isAdult: Bool { adult == "1" }

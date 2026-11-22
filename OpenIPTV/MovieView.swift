@@ -240,25 +240,13 @@ private struct MovieContinueWatchingRail: View {
 
     /// Resolve the movie's stream URL on-press (spinner on the card), then play.
     private func resume(_ entry: MovieResume) {
-        guard resolvingId == nil,
-              let repository,
-              let raw = repository.movieStreamURL(
-                  streamId: entry.movie.streamId,
-                  containerExtension: entry.movie.containerExtension
-              )
-        else { return }
+        guard resolvingId == nil, let repository else { return }
         resolvingId = entry.id
         Task {
-            let resolved = await StreamURLResolver.shared.resolve(raw)
-            playback = ResolvedPlayback(
-                url: resolved,
-                title: entry.movie.name,
-                progressKey: .movie(profileId: activeProfileId, streamId: entry.movie.streamId),
-                metadata: PlaybackMetadata(
-                    title: entry.movie.name,
-                    description: entry.movie.detail?.plot,
-                    artworkURL: entry.movie.streamIconURL
-                )
+            playback = await MoviePlayback.resolve(
+                movie: entry.movie,
+                profileId: activeProfileId,
+                repository: repository
             )
             resolvingId = nil
         }

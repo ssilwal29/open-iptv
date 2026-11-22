@@ -1,8 +1,16 @@
 import Foundation
 import Security
 
-enum KeychainError: Error {
+enum KeychainError: LocalizedError {
     case unhandled(OSStatus)
+
+    var errorDescription: String? {
+        switch self {
+        case .unhandled(let status):
+            // -34018 (errSecMissingEntitlement) means an unsigned build.
+            return String(localized: "Couldn't save to the Keychain (error \(Int(status))).")
+        }
+    }
 }
 
 enum KeychainHelper {

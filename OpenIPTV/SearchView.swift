@@ -231,7 +231,7 @@ private struct ChannelSearchTile: View {
                 }
                 .frame(width: 140, height: 100)
 
-                Text(channel.name)
+                Text(EPGFormatter.shared.displayName(channel.name, kind: .channel).name)
                     .font(.caption)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
@@ -241,5 +241,8 @@ private struct ChannelSearchTile: View {
             .padding(.horizontal, 16)
         }
         .buttonStyle(.card)
+        .task(id: channel.streamId) {
+            EPGFormatter.shared.requestNames([channel.name], kind: .channel)
+        }
     }
 }

@@ -10,6 +10,7 @@ struct ContentView: View {
 
     @State private var viewModel = ContentViewModel()
     @State private var detailModalActive = false
+    @State private var showingCredentialsEdit = false
     @Query private var profiles: [Profile]
 
     // Top Shelf deep links: held until the library and repository are ready.
@@ -52,6 +53,7 @@ struct ContentView: View {
                     guard viewModel.phase == .ready else { return }
                     TopShelfPublisher.publish(profileId: activeProfileId, in: modelContext)
                 }
+                .onChange(of: repository.map(ObjectIdentifier.init)) { _, _ in retryIfFailed() }
                 .task(id: bootstrapKey) {
                     guard let repository, !activeProfileId.isEmpty,
                           repositoryMatchesActiveProfile else { return }
@@ -97,22 +99,12 @@ struct ContentView: View {
             d.fetchLimit = 1
             guard let movie = try? modelContext.fetch(d).first else { return }
             guard link.play,
-                  let raw = repository.movieStreamURL(streamId: movie.streamId, containerExtension: movie.containerExtension)
+                  let playback = await MoviePlayback.resolve(movie: movie, profileId: profileId, repository: repository)
             else {
                 deepLinkMovie = movie
                 return
             }
-            let resolved = await StreamURLResolver.shared.resolve(raw)
-            deepLinkPlayback = ResolvedPlayback(
-                url: resolved,
-                title: movie.name,
-                progressKey: .movie(profileId: profileId, streamId: movie.streamId),
-                metadata: PlaybackMetadata(
-                    title: movie.name,
-                    description: movie.detail?.plot,
-                    artworkURL: movie.streamIconURL
-                )
-            )
+            deepLinkPlayback = playback
 
         case .episode(let seriesId, let episodeId):
             var d = FetchDescriptor<SerieEntity>(
@@ -204,14 +196,35 @@ struct ContentView: View {
             }
 
         case .failed(let message):
-            SyncFailedView(message: message) {
-                guard let repository else { return }
-                await viewModel.retry(
-                    profileId: activeProfileId,
-                    repository: repository,
-                    container: modelContext.container
-                )
+            SyncFailedView(
+                message: message,
+                onRetry: {
+                    guard let repository else { return }
+                    await viewModel.retry(
+                        profileId: activeProfileId,
+                        repository: repository,
+                        container: modelContext.container
+                    )
+                },
+                // With no cached library there's no tab bar, hence no Settings,
+                // so the failure screen must offer a way to fix credentials.
+                onEditCredentials: activeProfile == nil ? nil : { showingCredentialsEdit = true }
+            )
+            .sheet(isPresented: $showingCredentialsEdit) {
+                if let profile = activeProfile {
+                    EditCredentialsView(profile: profile)
+                }
             }
+        }
+    }
+
+    /// A new repository while the first sync has failed means the server or
+    /// credentials changed (e.g. re-entered from the failure screen), so retry
+    /// with it instead of waiting for the user to press Try Again.
+    private func retryIfFailed() {
+        guard case .failed = viewModel.phase, let repository, repositoryMatchesActiveProfile else { return }
+        Task {
+            await viewModel.retry(profileId: activeProfileId, repository: repository, container: modelContext.container)
         }
     }
 
@@ -220,6 +233,8 @@ struct ContentView: View {
 struct SyncFailedView: View {
     let message: String
     let onRetry: () async -> Void
+    /// Shown as a second button when non-nil.
+    var onEditCredentials: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 20) {
@@ -232,10 +247,17 @@ struct SyncFailedView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Button {
-                Task { await onRetry() }
-            } label: {
-                Label("Try Again", systemImage: "arrow.clockwise")
+            HStack(spacing: 24) {
+                Button {
+                    Task { await onRetry() }
+                } label: {
+                    Label("Try Again", systemImage: "arrow.clockwise")
+                }
+                if let onEditCredentials {
+                    Button(action: onEditCredentials) {
+                        Label("Edit Credentials", systemImage: "key")
+                    }
+                }
             }
             .padding(.top, 8)
         }

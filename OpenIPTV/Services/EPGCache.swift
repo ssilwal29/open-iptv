@@ -87,7 +87,7 @@ actor EPGCache {
                 logger.debug("EPG \(kind.rawValue, privacy: .public) fetch failed for \(streamId): \(error.localizedDescription, privacy: .public)")
                 result = []
             }
-            await self.release()
+            self.release()
             return result
         }
         inFlight[key] = task

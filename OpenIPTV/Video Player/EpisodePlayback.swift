@@ -28,8 +28,7 @@ extension SerieEntity {
 enum EpisodePlayback {
     static func streamURL(for episode: EpisodeEntity, repository: any IPTVRepository) -> URL? {
         guard !episode.episodeId.isEmpty else { return nil }
-        let ext = episode.containerExtension.isEmpty ? "mp4" : episode.containerExtension
-        return repository.episodeStreamURL(episodeId: episode.episodeId, containerExtension: ext)
+        return repository.episodeStreamURL(episodeId: episode.episodeId, containerExtension: episode.containerExtension)
     }
 
     /// Resolves the episode's stream (redirect probe) and builds the request.
@@ -72,18 +71,19 @@ enum EpisodePlayback {
                 number: episode.episodeNum
             ),
             startFromBeginning: fromBeginning,
+            engine: .forContainer(episode.containerExtension),
             metadata: PlaybackMetadata(
                 title: title(for: episode, in: serie),
                 subtitle: label(for: episode, in: serie),
                 description: episode.plot.isEmpty ? serie.plot : episode.plot,
-                artworkURL: episode.movieImage.secureURL ?? serie.coverURL
+                artworkURL: URL(string: episode.movieImage) ?? serie.coverURL
             )
         )
         if let next = serie.episode(after: episode.episodeId) {
             playback.upNext = UpNext(
                 title: title(for: next, in: serie),
                 subtitle: label(for: next, in: serie),
-                artworkURL: next.movieImage.secureURL ?? serie.coverURL,
+                artworkURL: URL(string: next.movieImage) ?? serie.coverURL,
                 resolve: {
                     await resolve(
                         episode: next,

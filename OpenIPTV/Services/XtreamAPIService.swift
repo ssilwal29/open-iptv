@@ -1,13 +1,30 @@
 import Foundation
 import OSLog
+import os
 
 private let logger = Logger(subsystem: "com.openiptv.app", category: "XtreamAPI")
 
+/// A successful login: the account, plus the server URL rewritten with the
+/// scheme that actually answered, which is the one to save on the profile.
+struct XtreamAuthentication {
+    let account: Account
+    let serverURL: String
+}
+
 final class XtreamAPIService: IPTVRepository {
     private let credentials: XtreamCredentials
+    /// Nil when `credentials.serverURL` can't be parsed; every call then
+    /// fails with `AppError.invalidURL` and stream URLs are nil.
+    private let endpoint: XtreamEndpoint?
     private let decoder = JSONDecoder()
     private let session: URLSession
-    private let schemeCache = SchemeCache()
+
+    /// The scheme (http/https) to use for this server. It starts as the one in
+    /// the saved server URL and follows whichever scheme the API last answered
+    /// on. API calls try it first, skipping a failed-https round-trip per
+    /// endpoint on HTTP-only panels, and stream URLs are built with it. Locked
+    /// rather than an actor because stream URL construction is synchronous.
+    private let workingScheme: OSAllocatedUnfairLock<String?>
 
     private static let maxRetries = 3
     private static let initialBackoff: UInt64 = 500_000_000 // 0.5s in ns
@@ -15,6 +32,9 @@ final class XtreamAPIService: IPTVRepository {
     init(credentials: XtreamCredentials, session: URLSession = .shared) {
         self.credentials = credentials
         self.session = session
+        let endpoint = XtreamEndpoint(credentials.serverURL)
+        self.endpoint = endpoint
+        self.workingScheme = OSAllocatedUnfairLock(initialState: endpoint?.scheme)
     }
 
     /// Server + username fully determine which catalog this service returns.
@@ -22,25 +42,29 @@ final class XtreamAPIService: IPTVRepository {
     /// injected repository already points at the active profile.
     var identity: String { "\(credentials.serverURL)|\(credentials.username)" }
 
-    /// Remembers which URL scheme (https/http) succeeded for this server.
-    /// Skips the failed-https round-trip on subsequent calls when the server
-    /// is HTTP-only — saves several seconds of TLS retry per endpoint on a
-    /// fresh sync (which hits 6 endpoints in parallel).
-    private actor SchemeCache {
-        private var preferred: String?
-        func get() -> String? { preferred }
-        func set(_ scheme: String) { preferred = scheme }
+    /// Scheme for stream URLs. HTTPS only when nothing is known yet: a
+    /// bare-host profile saved before the scheme was remembered, with no API
+    /// response so far this session.
+    private var streamScheme: String {
+        workingScheme.withLock { $0 } ?? "https"
     }
 
     // MARK: - Static Authentication
 
-    static func authenticate(serverURL: String, username: String, password: String) async throws -> Account {
-        let (_, data, _) = try await requestWithFallback(
-            serverURL: serverURL,
+    static func authenticate(
+        serverURL: String,
+        username: String,
+        password: String,
+        session: URLSession = .shared
+    ) async throws -> XtreamAuthentication {
+        guard let endpoint = XtreamEndpoint(serverURL) else { throw AppError.invalidURL }
+        let (scheme, data, _) = try await requestWithFallback(
+            endpoint: endpoint,
             username: username,
             password: password,
             params: [],
-            session: .shared
+            session: session,
+            preferredScheme: endpoint.scheme
         )
         let account: Account
         do {
@@ -50,7 +74,7 @@ final class XtreamAPIService: IPTVRepository {
         }
         // Panels answer bad credentials with HTTP 200 and `"auth": 0`.
         guard account.info.isAuthenticated else { throw AppError.authenticationFailed }
-        return account
+        return XtreamAuthentication(account: account, serverURL: endpoint.serverURL(scheme: scheme))
     }
 
     // MARK: - IPTVRepository
@@ -107,40 +131,40 @@ final class XtreamAPIService: IPTVRepository {
     // MARK: - Stream URL Construction
 
     func movieStreamURL(streamId: Int, containerExtension: String) -> URL? {
-        Self.streamURL(
-            credentials: credentials,
-            kind: "movie",
-            streamId: streamId,
-            extension: containerExtension
-        )
+        streamURL(["movie", credentials.username, credentials.password, Self.vodFileName("\(streamId)", containerExtension)])
     }
 
     func liveStreamURL(streamId: Int) -> URL? {
-        Self.streamURL(
-            credentials: credentials,
-            kind: "live",
-            streamId: streamId,
-            extension: "m3u8"
-        )
+        streamURL(["live", credentials.username, credentials.password, "\(streamId).m3u8"])
     }
 
     func episodeStreamURL(episodeId: String, containerExtension: String) -> URL? {
-        let host = Self.normalizeHost(credentials.serverURL)
-        return URL(string: "https://\(host)/series/\(credentials.username)/\(credentials.password)/\(episodeId).\(containerExtension)")
+        streamURL(["series", credentials.username, credentials.password, Self.vodFileName(episodeId, containerExtension)])
     }
 
-    func catchupStreamURL(streamId: Int, listing: EPGListing) -> URL? {
-        Self.timeshiftURL(credentials: credentials, streamId: streamId, listing: listing)
+    /// `{id}.{ext}`; a missing extension falls back to `mp4` rather than
+    /// producing `{id}.` (some catalogs leave `container_extension` empty).
+    static func vodFileName(_ id: String, _ containerExtension: String) -> String {
+        let ext = PlaybackEngine.normalize(containerExtension)
+        return "\(id).\(ext.isEmpty ? "mp4" : ext)"
     }
 
     /// `/timeshift/{user}/{pass}/{minutes}/{yyyy-MM-dd:HH-mm}/{id}.m3u8`.
     /// The HLS variant is used because AVPlayer can't play the raw `.ts` one.
-    static func timeshiftURL(credentials: XtreamCredentials, streamId: Int, listing: EPGListing) -> URL? {
+    func catchupStreamURL(streamId: Int, listing: EPGListing) -> URL? {
         guard let start = listing.timeshiftStart, listing.durationMinutes > 0 else { return nil }
-        let host = normalizeHost(credentials.serverURL)
-        let user = pathEscaped(credentials.username)
-        let pass = pathEscaped(credentials.password)
-        return URL(string: "https://\(host)/timeshift/\(user)/\(pass)/\(listing.durationMinutes)/\(start)/\(streamId).m3u8")
+        return streamURL([
+            "timeshift", credentials.username, credentials.password,
+            "\(listing.durationMinutes)", start, "\(streamId).m3u8"
+        ])
+    }
+
+    /// `{scheme}://{host}[:port]{basePath}/{segments…}` with each segment
+    /// escaped, so a "/" or space in a password can't break the path.
+    private func streamURL(_ segments: [String]) -> URL? {
+        guard let endpoint else { return nil }
+        let path = "/" + segments.map(Self.pathEscaped).joined(separator: "/")
+        return endpoint.url(scheme: streamScheme, percentEncodedPath: path)
     }
 
     private static func pathEscaped(_ value: String) -> String {
@@ -157,41 +181,38 @@ final class XtreamAPIService: IPTVRepository {
         extra: [URLQueryItem] = []
     ) async throws -> T {
         let params = (action.map { [URLQueryItem(name: "action", value: $0)] } ?? []) + extra
+        guard let endpoint else { throw AppError.invalidURL }
+        // A credential-less request just earns an opaque status from the panel
+        // (511 on some), so say what's actually wrong instead.
+        guard !credentials.password.isEmpty else { throw AppError.credentialsMissing }
+        let (scheme, data, _) = try await Self.requestWithFallback(
+            endpoint: endpoint,
+            username: credentials.username,
+            password: credentials.password,
+            params: params,
+            session: session,
+            preferredScheme: workingScheme.withLock { $0 }
+        )
+        workingScheme.withLock { $0 = scheme }
         do {
-            let preferred = await schemeCache.get()
-            let (scheme, data, _) = try await Self.requestWithFallback(
-                serverURL: credentials.serverURL,
-                username: credentials.username,
-                password: credentials.password,
-                params: params,
-                session: session,
-                preferredScheme: preferred
-            )
-            if preferred != scheme {
-                await schemeCache.set(scheme)
-            }
-            do {
-                return try decoder.decode(type, from: data)
-            } catch {
-                throw AppError.decodingFailed(error)
-            }
+            return try decoder.decode(type, from: data)
         } catch {
-            throw error
+            throw AppError.decodingFailed(error)
         }
     }
 
     /// Performs a request with exponential backoff. Tries https first by default,
     /// or `preferredScheme` if provided (so cached HTTP-only servers skip the
-    /// failed-TLS round-trip), and falls back to the other scheme on connection
-    /// failure (common for Xtream providers with self-signed certs).
+    /// failed-TLS round-trip), and falls back to the other scheme when the first
+    /// says nothing about the second (see `shouldFallback`).
     /// Returns the scheme that succeeded so the caller can update its cache.
     private static func requestWithFallback(
-        serverURL: String,
+        endpoint: XtreamEndpoint,
         username: String,
         password: String,
         params: [URLQueryItem],
         session: URLSession,
-        preferredScheme: String? = nil
+        preferredScheme: String?
     ) async throws -> (scheme: String, data: Data, response: URLResponse) {
         let schemes: [String]
         if let preferred = preferredScheme {
@@ -199,36 +220,49 @@ final class XtreamAPIService: IPTVRepository {
         } else {
             schemes = ["https", "http"]
         }
-        var lastError: Error = AppError.invalidURL
+        var failures: [Error] = []
 
         for scheme in schemes {
-            guard let url = buildURL(
+            guard let url = endpoint.url(
                 scheme: scheme,
-                serverURL: serverURL,
-                username: username,
-                password: password,
-                params: params
+                percentEncodedPath: "/player_api.php",
+                queryItems: [
+                    URLQueryItem(name: "username", value: username),
+                    URLQueryItem(name: "password", value: password)
+                ] + params
             ) else {
-                lastError = AppError.invalidURL
+                failures.append(AppError.invalidURL)
                 continue
             }
 
             do {
                 let (data, response) = try await requestWithRetry(url: url, session: session)
                 return (scheme, data, response)
-            } catch let error as URLError where shouldFallback(error) {
-                logger.notice("\(scheme, privacy: .public) failed (\(error.code.rawValue, privacy: .public)); falling back")
-                lastError = error
+            } catch where shouldFallback(error) {
+                logger.notice("\(scheme, privacy: .public) failed (\(String(describing: error), privacy: .public)); falling back")
+                failures.append(error)
                 continue
             } catch {
                 throw error
             }
         }
 
-        if let urlError = lastError as? URLError, urlError.code == .notConnectedToInternet {
+        // Report the failure that explains the problem. With a known scheme
+        // (typed, saved, or learned) its error is the real one; the fallback's
+        // error is incidental. An HTTP-only panel behind Cloudflare, for
+        // example, always answers 521 on https. With no known scheme, the
+        // last attempt (http) is usually the informative one.
+        let reported = (preferredScheme != nil ? failures.first : failures.last) ?? AppError.invalidURL
+        switch reported {
+        case let urlError as URLError where urlError.code == .notConnectedToInternet:
             throw AppError.networkUnavailable
+        case AppError.retriesExhausted, AppError.unexpectedContent:
+            // Already the user-facing error; wrapping again would repeat
+            // "unreachable after several attempts".
+            throw reported
+        default:
+            throw AppError.retriesExhausted(underlying: reported)
         }
-        throw AppError.retriesExhausted(underlying: lastError)
     }
 
     private static func requestWithRetry(
@@ -242,7 +276,7 @@ final class XtreamAPIService: IPTVRepository {
         while attempt < maxRetries {
             do {
                 let (data, response) = try await session.data(from: url)
-                try validate(response: response)
+                try validate(response: response, data: data)
                 return (data, response)
             } catch let error as AppError {
                 switch error {
@@ -278,59 +312,50 @@ final class XtreamAPIService: IPTVRepository {
         }
     }
 
-    private static func shouldFallback(_ error: URLError) -> Bool {
-        switch error.code {
-        case .secureConnectionFailed, .serverCertificateUntrusted,
-             .serverCertificateHasBadDate, .serverCertificateNotYetValid,
-             .cannotConnectToHost, .appTransportSecurityRequiresSecureConnection:
+    /// Whether a failure on one scheme leaves the other worth trying:
+    /// - TLS/connection failures (self-signed or HTTP-only panels).
+    /// - HTTP 5xx: often a proxy (e.g. Cloudflare 521 "origin down") that only
+    ///   fronts one scheme while the panel answers fine on the other.
+    /// - A web page instead of JSON: a portal or filter on one scheme.
+    /// Bad credentials come back as HTTP 200 JSON, so they never reach here.
+    private static func shouldFallback(_ error: Error) -> Bool {
+        switch error {
+        case let urlError as URLError:
+            switch urlError.code {
+            case .secureConnectionFailed, .serverCertificateUntrusted,
+                 .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+                 .cannotConnectToHost, .appTransportSecurityRequiresSecureConnection:
+                return true
+            default:
+                return false
+            }
+        case AppError.invalidResponse(let code):
+            return (500...599).contains(code)
+        case AppError.unexpectedContent:
             return true
+        case AppError.retriesExhausted(let underlying):
+            return shouldFallback(underlying)
         default:
             return false
         }
     }
 
-    private static func normalizeHost(_ serverURL: String) -> String {
-        var host = serverURL
-        if let range = host.range(of: "://") {
-            host = String(host[range.upperBound...])
-        }
-        return host.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    }
 
-    private static func buildURL(
-        scheme: String,
-        serverURL: String,
-        username: String,
-        password: String,
-        params: [URLQueryItem]
-    ) -> URL? {
-        var components = URLComponents()
-        components.scheme = scheme
-        components.host = normalizeHost(serverURL)
-        components.path = "/player_api.php"
-        components.queryItems = [
-            URLQueryItem(name: "username", value: username),
-            URLQueryItem(name: "password", value: password)
-        ] + params
-        return components.url
-    }
-
-    private static func streamURL(
-        credentials: XtreamCredentials,
-        kind: String,
-        streamId: Int,
-        extension ext: String
-    ) -> URL? {
-        let host = normalizeHost(credentials.serverURL)
-        return URL(string: "https://\(host)/\(kind)/\(credentials.username)/\(credentials.password)/\(streamId).\(ext)")
-    }
-
-    private static func validate(response: URLResponse) throws {
+    static func validate(response: URLResponse, data: Data) throws {
         guard let http = response as? HTTPURLResponse else {
             throw AppError.invalidResponse(statusCode: 0)
         }
         guard http.statusCode == 200 else {
             throw AppError.invalidResponse(statusCode: http.statusCode)
         }
+        // Panels often label JSON as text/html, so judge by the body: JSON
+        // never starts with "<", but block pages and captive portals do.
+        if data.first(where: { !Self.isJSONWhitespace($0) }) == UInt8(ascii: "<") {
+            throw AppError.unexpectedContent
+        }
+    }
+
+    private static func isJSONWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
     }
 }

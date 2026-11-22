@@ -139,6 +139,22 @@ struct OpenRouterClientTests {
         #expect(retry["response_format"] == nil)
     }
 
+    @Test func nameRequestsUseTheirOwnSchemaName() async throws {
+        reset([(200, #"{"choices":[{"message":{"content":"{\"names\":[]}"}}]}"#)])
+        _ = try await client().complete(
+            system: ChannelNamePrompt.system,
+            user: ChannelNamePrompt.userMessage(for: [.init(id: "0", kind: .channel, name: "FR| TF1 4K")]),
+            schema: ChannelNamePrompt.schema,
+            schemaName: ChannelNamePrompt.schemaName
+        )
+        let body = try #require(StubURLProtocol.requestBodies.first)
+        let json = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let format = try #require(json["response_format"] as? [String: Any])
+        let schema = try #require(format["json_schema"] as? [String: Any])
+        #expect(schema["name"] as? String == "name_cleanup")
+        #expect(schema["strict"] as? Bool == true)
+    }
+
     @Test func errorInsideSuccessfulResponseIsSurfaced() async {
         reset([(200, #"{"error":{"code":402,"message":"Insufficient credits"}}"#)])
         await #expect(throws: OpenRouterClient.ClientError.outOfCredits) {

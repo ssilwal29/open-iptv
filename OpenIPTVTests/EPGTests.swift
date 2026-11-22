@@ -86,7 +86,8 @@ struct EPGTests {
             start: Date(timeIntervalSince1970: 0), end: Date(timeIntervalSince1970: 3600),
             serverStart: "2024-05-01 20:00:00", hasArchive: true
         )
-        let url = try #require(XtreamAPIService.timeshiftURL(credentials: credentials, streamId: 77, listing: listing))
-        #expect(url.absoluteString == "https://example.com:8080/timeshift/user/p%2Fss%20word/60/2024-05-01:20-00/77.m3u8")
+        let service = XtreamAPIService(credentials: credentials)
+        let url = try #require(service.catchupStreamURL(streamId: 77, listing: listing))
+        #expect(url.absoluteString == "http://example.com:8080/timeshift/user/p%2Fss%20word/60/2024-05-01:20-00/77.m3u8")
     }
 }

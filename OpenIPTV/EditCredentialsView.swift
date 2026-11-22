@@ -14,6 +14,8 @@ struct EditCredentialsView: View {
     @State private var username = ""
     @State private var password = ""
     @State private var profileName = ""
+    /// Read once from the Keychain, not on every render.
+    @State private var hasSavedPassword = true
 
     var body: some View {
         // Presented as a sheet, which supplies its own dimmed background — no
@@ -33,7 +35,8 @@ struct EditCredentialsView: View {
                 primaryIcon: "checkmark",
                 onPrimary: { Task { await save() } },
                 onCancel: { dismiss() },
-                requiresPassword: false
+                // "Leave blank to keep current" only makes sense if there is one.
+                requiresPassword: !hasSavedPassword
             )
         .padding(.horizontal, 60)
         .padding(.vertical, 60)
@@ -44,6 +47,7 @@ struct EditCredentialsView: View {
             serverURL = profile.serverURL
             username = profile.username
             profileName = profile.name
+            hasSavedPassword = !profile.resolvedPassword().isEmpty
         }
     }
 
